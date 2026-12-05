@@ -267,7 +267,7 @@ def cli(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = EnvSettings()
     _configure_logging(settings.log_level)
-    app_config = load_app_config(settings.config_path)
+    app_config = load_app_config(settings.config_path, settings)
 
     if args.command == "scan-once":
         return asyncio.run(_cmd_scan_once(settings, app_config, dry_run=args.dry_run))

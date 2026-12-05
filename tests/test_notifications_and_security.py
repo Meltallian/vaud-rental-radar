@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from appart_scraper.config import AppConfig, EnvSettings
+from appart_scraper.config import AppConfig, EnvSettings, load_app_config
 from appart_scraper.domain.models import FilterDecision, LeaseType, NormalizedListing
 from appart_scraper.notifiers.drafts import build_visit_request_draft
 from appart_scraper.notifiers.email_service import EmailService, render_digest_content
@@ -204,3 +204,12 @@ async def test_email_header_injection_and_sqli_safety(monkeypatch):
     assert fetched is not None
     assert fetched.title == "'); DROP TABLE listings; --"
     db.close()
+
+
+def test_applicant_env_overrides(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPLICANT_PHONE", "+41 79 000 00 00")
+    monkeypatch.setenv("APPLICANT_EMAIL", "test.applicant@example.ch")
+    settings = EnvSettings(_env_file=None)
+    cfg = load_app_config(tmp_path / "missing.yaml", settings)
+    assert cfg.applicant.phone == "+41 79 000 00 00"
+    assert cfg.applicant.email == "test.applicant@example.ch"

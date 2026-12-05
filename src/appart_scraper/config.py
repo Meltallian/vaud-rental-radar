@@ -84,6 +84,9 @@ class EnvSettings(BaseSettings):
     imap_password: SecretStr | None = None
     imap_folder: str = "INBOX"
 
+    applicant_phone: str | None = None
+    applicant_email: str | None = None
+
     db_path: Path = Path("data/appart_scraper.db")
     config_path: Path = Path("config.yaml")
     log_level: str = "INFO"
@@ -145,17 +148,27 @@ class EnvSettings(BaseSettings):
         }
 
 
-def load_app_config(path: Path) -> AppConfig:
+def load_app_config(
+    path: Path, settings: EnvSettings | None = None
+) -> AppConfig:
     """Load and validate YAML configuration, falling back to defaults if absent."""
     if not path.exists():
-        return AppConfig()
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"Invalid config YAML root type in {path}")
-    # Ensure allowed_lease_types strings convert cleanly into LeaseType enums
-    criteria_raw = raw.get("criteria")
-    if isinstance(criteria_raw, dict) and "allowed_lease_types" in criteria_raw:
-        criteria_raw["allowed_lease_types"] = [
-            LeaseType(v) for v in criteria_raw["allowed_lease_types"]
-        ]
-    return AppConfig.model_validate(raw)
+        cfg = AppConfig()
+    else:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"Invalid config YAML root type in {path}")
+        # Ensure allowed_lease_types strings convert cleanly into LeaseType enums
+        criteria_raw = raw.get("criteria")
+        if isinstance(criteria_raw, dict) and "allowed_lease_types" in criteria_raw:
+            criteria_raw["allowed_lease_types"] = [
+                LeaseType(v) for v in criteria_raw["allowed_lease_types"]
+            ]
+        cfg = AppConfig.model_validate(raw)
+
+    if settings is not None:
+        if settings.applicant_phone and settings.applicant_phone.strip():
+            cfg.applicant.phone = settings.applicant_phone.strip()
+        if settings.applicant_email and settings.applicant_email.strip():
+            cfg.applicant.email = settings.applicant_email.strip()
+    return cfg
