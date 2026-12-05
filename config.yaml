@@ -47,7 +47,9 @@ sources:
     - flatfox
     - immobilier_ch
     - cogestim
-    - regie_braun
+    # regie_braun serves a Cloudflare JS challenge (403) to datacenter IPs;
+    # keep disabled on cloud VMs and enable only from residential IPs.
+    # - regie_braun
     - email_alerts
   immobilier_ch_communes:
     - renens-vd

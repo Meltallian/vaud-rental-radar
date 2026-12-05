@@ -35,6 +35,8 @@ class FlatfoxAdapter(SourceAdapter):
                 "south": self.SOUTH,
                 "east": self.EAST,
                 "west": self.WEST,
+                "max_price": criteria.max_price_cc + 350,
+                "min_rooms": criteria.min_rooms,
             }
         )
         pins_data = await safe_get_json(
