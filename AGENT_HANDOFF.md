@@ -95,6 +95,9 @@ rsync -avz -e "ssh -o BatchMode=yes" --delete \
 ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'cd ~/appart_scraper && .venv/bin/pytest -v'
 ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'sudo systemctl restart appart-scraper && systemctl is-active appart-scraper'
 ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'sudo journalctl -u appart-scraper -n 30 --no-pager'
+
+# Antigravity CLI (`agy`) Remote Control on VM (systemd linger enabled)
+ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status'
 ```
 
 ---
@@ -106,6 +109,7 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'sudo journalctl -u appart-scraper -n 3
   - Disabled `regie_braun` in default `config.yaml` after live VM check hit Cloudflare `403` from datacenter IP; fixed Flatfox 200-pin truncation.
   - Added `APPLICANT_PHONE` / `APPLICANT_EMAIL` env overrides so personal contact details stay out of public git.
   - Verified `37 passed` locally & on VM, live `send-digest` (`count=11`), Telegram live alerts (`alerts=11`), and `appart-scraper.service` `active` with `smtp_enabled=True` & `imap_enabled=True`.
+  - Installed Antigravity CLI (`agy 1.5.25` at `~/.local/bin/agy`) and enabled `systemd` user linger (`Linger=yes`) on the VM for 24/7 phone Remote Control via `agy remote-control start`.
 
 ## 8. Next Steps / Backlog
 
