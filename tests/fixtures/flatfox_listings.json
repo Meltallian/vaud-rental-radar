@@ -1,0 +1,27 @@
+[
+  {
+    "pk": 1001,
+    "url": "/fr/flat/1020-renens/1001/",
+    "public_title": "1020 Renens - CHF 1'520 charges comprises",
+    "short_title": "2.5 pièces lumineux",
+    "description": "Bel appartement de 2.5 pièces proche gare de Renens. Reprise de bail dès le 1er février.",
+    "rent_net": 1370,
+    "rent_charges": 150,
+    "rent_gross": null,
+    "number_of_rooms": "2.5",
+    "surface_living": 58,
+    "zipcode": 1020,
+    "city": "Renens VD",
+    "street": "Avenue de la Poste 19c",
+    "latitude": 46.539,
+    "longitude": 6.588,
+    "is_furnished": false,
+    "is_temporary": false,
+    "moving_date": "2027-02-01",
+    "cover_image": {
+      "url": "/media/ff/sample.jpg",
+      "url_listing_search": "/thumb/ff/sample_thumb.jpg"
+    },
+    "published": "2026-12-05T09:00:00+01:00"
+  }
+]

@@ -1,0 +1,197 @@
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from appart_scraper.config import EnvSettings
+from appart_scraper.domain.models import SearchCriteria
+from appart_scraper.sources.cogestim import CogestimAdapter
+from appart_scraper.sources.email_alerts import EmailAlertsAdapter, parse_alert_email
+from appart_scraper.sources.flatfox import FlatfoxAdapter
+from appart_scraper.sources.immobilier_ch import ImmobilierChAdapter
+from appart_scraper.sources.regie_braun import RegieBraunAdapter
+from appart_scraper.storage.db import Database
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.mark.asyncio
+async def test_flatfox_adapter_mocked():
+    pins_json = (FIXTURES / "flatfox_pins.json").read_text(encoding="utf-8")
+    listings_json = (FIXTURES / "flatfox_listings.json").read_text(encoding="utf-8")
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url__startswith="https://flatfox.ch/api/v1/pin/").mock(
+            return_value=httpx.Response(200, text=pins_json)
+        )
+        mock.get(url__startswith="https://flatfox.ch/api/v1/public-listing/").mock(
+            return_value=httpx.Response(200, text=listings_json)
+        )
+        async with httpx.AsyncClient() as client:
+            items = await FlatfoxAdapter().fetch(client, SearchCriteria())
+
+    assert len(items) == 1
+    it = items[0]
+    assert it.source_id == "1001"
+    assert it.rent_net == 1370
+    assert it.rent_charges == 150
+    assert it.rent_total_cc == 1520
+    assert it.charges_unknown is False
+    assert it.rooms == 2.5
+    assert it.surface_m2 == 58.0
+    assert it.image_url == "https://flatfox.ch/thumb/ff/sample_thumb.jpg"
+
+
+@pytest.mark.asyncio
+async def test_immobilier_ch_adapter_mocked():
+    html = (FIXTURES / "immobilier_ch_page.html").read_text(encoding="utf-8")
+    detail_html = (
+        "<html><body><div class='object-description'>Lumineux 2.5 pièces avec balcon.</div>"
+        "<a href='mailto:contact@regie-test.ch'>Email</a></body></html>"
+    )
+
+    with respx.mock() as mock:
+        mock.get("https://www.immobilier.ch/fr/louer/appartement/vaud/renens-vd/page-1").mock(
+            return_value=httpx.Response(200, text=html)
+        )
+        mock.get(
+            "https://www.immobilier.ch/fr/louer/appartement/vaud/renens-vd/regie-test/agreable-appartement-1625005"
+        ).mock(return_value=httpx.Response(200, text=detail_html))
+
+        async with httpx.AsyncClient() as client:
+            items = await ImmobilierChAdapter(communes=["renens-vd"]).fetch(
+                client, SearchCriteria()
+            )
+
+    assert len(items) == 2
+    first = items[0]
+    assert first.source_id == "1625005"
+    assert first.rent_total_cc == 1520
+    assert first.rooms == 2.5
+    assert first.surface_m2 == 55.0
+    assert first.contact_email == "contact@regie-test.ch"
+    assert first.image_url == "https://www.immobilier.ch/Medias/test/1625005/photo.jpg"
+
+
+@pytest.mark.asyncio
+async def test_cogestim_adapter_mocked():
+    list_html = (FIXTURES / "cogestim_list.html").read_text(encoding="utf-8")
+    detail_html = (FIXTURES / "cogestim_detail.html").read_text(encoding="utf-8")
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://cogestim.ch/louer/").mock(
+            return_value=httpx.Response(200, text=list_html)
+        )
+        mock.get(
+            "https://cogestim.ch/louer/appartement/prilly/appartement-de-3-pieces-au-4eme-etage-4/"
+        ).mock(return_value=httpx.Response(200, text=detail_html))
+
+        async with httpx.AsyncClient() as client:
+            items = await CogestimAdapter().fetch(client, SearchCriteria())
+
+    assert len(items) == 2
+    prilly = items[0]
+    assert prilly.rent_net == 1430
+    assert prilly.rent_charges == 160
+    assert prilly.rent_total_cc == 1590
+    assert prilly.charges_unknown is False
+    assert prilly.contact_email == "location.lausanne@cogestim.ch"
+    assert prilly.available_from == "Dès 16 janvier 2027"
+
+
+@pytest.mark.asyncio
+async def test_regie_braun_adapter_mocked():
+    list_html = (FIXTURES / "regie_braun_list.html").read_text(encoding="utf-8")
+    detail_html = "<html><body><p>1022 Chavannes-près-Renens - Contact: info@regiebraun.ch</p></body></html>"
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://www.regiebraun.ch/louer/").mock(
+            return_value=httpx.Response(200, text=list_html)
+        )
+        mock.get(
+            "https://www.regiebraun.ch/louer/objets/appartement-3-pieces-chavannes-pres-renens-rue-de-la-blancherie-29_0143"
+        ).mock(return_value=httpx.Response(200, text=detail_html))
+
+        async with httpx.AsyncClient() as client:
+            items = await RegieBraunAdapter().fetch(client, SearchCriteria())
+
+    # Parking object skipped
+    assert len(items) == 1
+    it = items[0]
+    assert it.source_id == "REF0143"
+    assert it.rent_total_cc == 1550
+    assert it.rooms == 3.0
+    assert it.surface_m2 == 62.0
+    assert it.postcode == "1022"
+    assert it.contact_email == "info@regiebraun.ch"
+
+
+def test_parse_tier2_alert_emails():
+    html_homegate = """
+    <html><body>
+      <div class="card">
+        <h3>Appartement 2.5 pièces à 1020 Renens VD</h3>
+        <p>CHF 1'490.-/mois charges comprises · 56 m²</p>
+        <a href="https://www.homegate.ch/louer/4001234567">Voir l'annonce</a>
+      </div>
+      <a href="https://www.homegate.ch/unsubscribe?token=xyz">Se désabonner</a>
+    </body></html>
+    """
+    hg = parse_alert_email(
+        subject="Nouvelle alerte Homegate",
+        sender="noreply@homegate.ch",
+        body_html=html_homegate,
+    )
+    assert len(hg) == 1
+    assert hg[0].source == "homegate_email"
+    assert hg[0].tier == 2
+    assert hg[0].rent_total_cc == 1490
+    assert hg[0].postcode == "1020"
+    assert hg[0].rooms == 2.5
+    assert hg[0].surface_m2 == 56.0
+
+    text_immoscout = (
+        "Nouveau bien correspondant à votre recherche:\n"
+        "Appartement 3 pièces - 1023 Crissier - CHF 1'580.- CC\n"
+        "https://www.immoscout24.ch/fr/d/appartement-louer-crissier/9876543\n"
+    )
+    is24 = parse_alert_email(
+        subject="ImmoScout24 Alerte",
+        sender="alert@immoscout24.ch",
+        body_text=text_immoscout,
+    )
+    assert len(is24) == 1
+    assert is24[0].source == "immoscout24_email"
+    assert is24[0].postcode == "1023"
+    assert is24[0].rent_total_cc == 1580
+
+    html_comparis = """
+    <html><body>
+      <div>
+        <span>3.5 pièces · 1024 Ecublens · CHF 1'550 charges comprises · 65 m2</span>
+        <a href="https://www.comparis.ch/immobilien/marktplatz/details/show/31234567">Ouvrir</a>
+      </div>
+    </body></html>
+    """
+    comp = parse_alert_email(
+        subject="Comparis Alerte",
+        sender="info@comparis.ch",
+        body_html=html_comparis,
+    )
+    assert len(comp) == 1
+    assert comp[0].source == "comparis_email"
+    assert comp[0].postcode == "1024"
+    assert comp[0].rent_total_cc == 1550
+
+
+@pytest.mark.asyncio
+async def test_email_alerts_skips_when_imap_unset():
+    db = Database(":memory:")
+    try:
+        adapter = EmailAlertsAdapter(settings=EnvSettings(_env_file=None), db=db)
+        async with httpx.AsyncClient() as client:
+            res = await adapter.fetch(client, SearchCriteria())
+        assert res == []
+    finally:
+        db.close()

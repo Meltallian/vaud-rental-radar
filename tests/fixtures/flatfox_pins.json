@@ -1,0 +1,16 @@
+[
+  {
+    "pk": 1001,
+    "price_display": 1520,
+    "price_display_type": "TOTAL",
+    "latitude": 46.539,
+    "longitude": 6.588
+  },
+  {
+    "pk": 1002,
+    "price_display": 2400,
+    "price_display_type": "TOTAL",
+    "latitude": 46.535,
+    "longitude": 6.590
+  }
+]

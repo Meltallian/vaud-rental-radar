@@ -1,0 +1,67 @@
+# Frank (appart_scraper) Search & Runtime Configuration
+
+criteria:
+  max_price_cc: 1600
+  min_rooms: 2.5
+  min_surface_m2: 50
+  allow_furnished: true
+  allow_missing_surface_for_tier2: true
+  allowed_lease_types:
+    - standard
+    - reprise_de_bail
+  # Renens center + 5.5 km radius (covers Ouest lausannois & west Lausanne)
+  center_lat: 46.5380
+  center_lon: 6.5887
+  max_distance_km: 5.5
+  allowed_postcodes:
+    - "1020"  # Renens VD
+    - "1022"  # Chavannes-près-Renens
+    - "1023"  # Crissier
+    - "1024"  # Ecublens VD
+    - "1025"  # Saint-Sulpice VD
+    - "1030"  # Bussigny
+    - "1008"  # Prilly / Jouxtens-Mézery
+  allowed_communes:
+    - renens
+    - renens vd
+    - chavannes-pres-renens
+    - crissier
+    - ecublens
+    - ecublens vd
+    - saint-sulpice
+    - st-sulpice
+    - st-sulpice vd
+    - bussigny
+    - bussigny-pres-lausanne
+    - prilly
+    - jouxtens-mezery
+
+schedule:
+  poll_interval_minutes: 15
+  daily_digest_hour: 19
+  daily_digest_minute: 30
+  timezone: Europe/Zurich
+
+sources:
+  enabled:
+    - flatfox
+    - immobilier_ch
+    - cogestim
+    - regie_braun
+    - email_alerts
+  immobilier_ch_communes:
+    - renens-vd
+    - crissier
+    - ecublens-vd
+    - chavannes-pres-renens
+    - prilly
+    - bussigny
+    - st-sulpice-vd
+    - lausanne
+
+applicant:
+  full_name: "Jérémie Bidaux"
+  phone: ""
+  email: ""
+  move_in_note: "dès que possible / selon disponibilité"
+  dossier_note: "Dossier complet et solvable prêt (fiches de salaire, attestation de l'Office des poursuites vierge, pièce d'identité)."

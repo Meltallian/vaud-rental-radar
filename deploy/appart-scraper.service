@@ -1,0 +1,23 @@
+[Unit]
+Description=Frank (appart_scraper) - Vaud Rental Aggregator & Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/appart_scraper
+EnvironmentFile=/home/ubuntu/appart_scraper/.env
+ExecStart=/home/ubuntu/appart_scraper/.venv/bin/appart-scraper run
+Restart=on-failure
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+# Basic hardening without breaking local SQLite writes
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

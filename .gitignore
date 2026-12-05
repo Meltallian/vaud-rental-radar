@@ -1,0 +1,24 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local SQLite database files
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# OS & editor
+.DS_Store
+*.swp
