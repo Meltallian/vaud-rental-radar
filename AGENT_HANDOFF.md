@@ -1,0 +1,115 @@
+# Agent Handoff & Engineering Trace (`vaud-rental-radar` / Frank)
+
+> **Last updated:** 2026-12-05  
+> **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
+> **Suite:** `37 passed` (`pytest -v` verified locally and on VM)
+
+## 1. Objective & Architecture
+
+- **Goal:** Option A personal rental-hunting aggregator & alert engine for **Renens and Ouest lausannois (Vaud, Switzerland)**, designed cleanly with modular adapters and SQLite schema so multi-user SaaS features can be added later.
+- **Cost & Philosophy:** **CHF 0/month** deterministic pipeline — no LLM calls. All parsing, lease classification, filtering, and deduplication are deterministic Python functions covered by unit tests.
+- **Core criteria (`config.yaml`):**
+  - Zone: Postcodes `1020, 1022, 1023, 1024, 1025, 1030, 1008`, Ouest lausannois communes, or within `5.5 km` of Renens center (`46.5380, 6.5887`).
+  - Price: `<= CHF 1,600/month` **charges comprises** (`rent_total_cc`). If charges are missing, allow only if `rent_net <= 1600` and attach `charges_unknown` warning.
+  - Size: `>= 2.5` rooms, `>= 50 m²` (`allow_missing_surface_for_tier2: true` with `surface_unknown` warning).
+  - Lease types: Allow `standard` + `reprise_de_bail`; reject `colocation` (incl. coliving), `sous_location`, and `temporary`; `meublé` is allowed and tagged.
+- **Schedule:** Polls every **15 minutes** (`poll_interval_minutes: 15`); sends daily HTML/text digest at **19:30 `Europe/Zurich`**.
+
+---
+
+## 2. Module Map
+
+- `src/appart_scraper/config.py`: `EnvSettings` (`pydantic-settings`) + `load_app_config(path, settings)` loading `config.yaml` and applying private `APPLICANT_PHONE` / `APPLICANT_EMAIL` overrides. Masks secrets in `redacted_summary()`.
+- `src/appart_scraper/domain/`:
+  - `models.py`: `LeaseType`, `RawListing`, `NormalizedListing`, `SearchCriteria`, `FilterDecision`, `SourceHealth`, `ApplicantProfile`.
+  - `parsing.py`: CHF parser, multi-format rent breakdown parser (`parse_rent_text`), rooms/surface parsers, `extract_postcode`, `normalize_commune`, `haversine_km`, `sanitize_url` (`http`/`https` only), `validate_email_address` (rejects CR/LF).
+  - `classifier.py`: Deterministic FR/EN classifier (`COLOCATION > SOUS_LOCATION > TEMPORARY > REPRISE_DE_BAIL > STANDARD`), including URL slug hints (`duree-determinee`) and negation handling (`pas de colocation`).
+  - `filters.py`: `evaluate_listing(listing, criteria)`.
+  - `dedup.py`: Cross-source `compute_dedup_key` (location + rooms + 50 CHF bucket + 5 m² bucket + normalized street or geo grid).
+- `src/appart_scraper/storage/db.py`: SQLite WAL database (`listings`, `listing_sources`, `notifications`, `applications`, `source_health`, `processed_emails`), 100% parameterized queries. Cross-source merges attach to `listing_sources` and avoid re-alerting.
+- `src/appart_scraper/sources/`:
+  - `base.py`: `SourceAdapter` ABC, hardened `httpx.AsyncClient` (`verify=True`, 5 MB response cap), `extract_contact_email`.
+  - `flatfox.py`, `immobilier_ch.py`, `cogestim.py`, `regie_braun.py`, `email_alerts.py`, `registry.py`.
+- `src/appart_scraper/notifiers/`:
+  - `drafts.py`: French visit-request generator (`standard` vs `reprise_de_bail`).
+  - `telegram.py`: Fail-closed Telegram bot (`@FrankTheScrapperOfTheRiviera_bot`), HTML-escaped photo/text alerts, `/start`, `/scan`, `/status`, `/criteria`, `/digest`, and callbacks (`draft:<id>`, `send_confirm:<id>`, `send_exec:<id>`, `send_cancel:<id>`).
+  - `email_service.py`: SMTP TLS (`465` SSL / `587` STARTTLS) daily HTML/text digest + header-injection-checked visit inquiry sender.
+- `src/appart_scraper/pipeline/runner.py`: `AppartPipeline` with per-adapter fault isolation and `consecutive_failures == 3` Telegram alert.
+- `src/appart_scraper/main.py`: CLI (`run`, `scan-once [--dry-run]`, `send-digest [--dry-run]`).
+- `deploy/appart-scraper.service`: `systemd` unit running `appart-scraper run` with `EnvironmentFile`.
+
+---
+
+## 3. Source Adapter Status
+
+| Source | Tier | Status | Notes |
+| :--- | :---: | :--- | :--- |
+| `flatfox` | 1 | **Active** | Public JSON `/api/v1/pin/` + `/api/v1/public-listing/?expand=cover_image` |
+| `immobilier_ch` | 1 | **Active** | Vaud commune pages + candidate detail enrichment |
+| `cogestim` | 1 | **Active** | Embedded `#cogListingMapData` JSON + candidate detail page |
+| `regie_braun` | 1 | **Disabled in default `config.yaml`** | Cloudflare JS challenge (`403`) on datacenter/VM IPs; works from residential IPs |
+| `email_alerts` | 2 | **Active (IMAP TLS)** | Ingests Homegate / ImmoScout24 / Comparis alert emails; skips cleanly if IMAP unset |
+| *(Tier 3)* | 3 | **Not implemented** | Reserved for future off-market/social connectors implementing `SourceAdapter` |
+
+---
+
+## 4. Known Pitfalls Already Solved
+
+1. **Flatfox `rent_gross` is often `None`:** Even when `rent_net` and `rent_charges` are present. Always compute `rent_gross` -> `rent_net + rent_charges` -> else `charges_unknown=True`.
+2. **Flatfox `/api/v1/pin/` 200-pin cap:** Without query params, the Renens bounding box hits the 200-pin cap and silently truncates cheaper listings. `flatfox.py` passes `max_price` and `min_rooms` server-side to `/api/v1/pin/`.
+3. **Cogestim map JSON `p` is `Loyer net`, not `Loyer brut`:** `cogestim.py` pre-filters on net price and fetches the detail page to get `Charges` + `Loyer brut` (CC).
+4. **Regex traps in `parsing.py`:**
+   - Street numbers (`Rue de la Blancherie 29`) and `"Loyer sur demande"` (`3 pièces`) previously matched as CHF amounts. `parse_rent_text` now requires a currency/month anchor (`CHF`/`Fr.`/`/mois`) or a bare numeric string `>= 250`.
+   - `ISO 9001` and copyright years (`2026`) matched as 4-digit postcodes. `extract_postcode` now requires a capitalized locality word right after the 4 digits (excluding months/headers) on long texts.
+5. **URL-slug lease hints:** `immobilier.ch` temporary leases (`duree-determinee-jusqu-...`) appear in the URL slug even when the non-JS page body lacks full details; `classify_listing` inspects normalized URL slugs too.
+6. **Infomaniak Mail auth:** `mail.infomaniak.com` rejects the main web login password for IMAP (`993`) and SMTP (`587`/`465`); an Infomaniak **App/Device Password** is required.
+7. **Telegram `httpx` token logging:** `main.py` sets `httpx` and `httpcore` log levels to `WARNING` so bot API URLs containing `TELEGRAM_BOT_TOKEN` are never logged.
+
+---
+
+## 5. Security Invariants (Must Never Regress)
+
+- No hardcoded secrets or PII in git (`AGENTS.md`, `.gitignore`, `.env` `chmod 600` on VM).
+- All SQLite queries use `?` placeholders; never interpolate strings into SQL.
+- All scraped fields are `html.escape()`d before Telegram HTML or Email HTML rendering.
+- All scraped URLs pass `sanitize_url()` (`http`/`https` only).
+- `EmailService.send_visit_inquiry` validates addresses and rejects `\r`/`\n` in headers.
+- `TelegramNotifier` fails closed on unauthorized `chat_id`s; `applications` table enforces `UNIQUE(listing_id)` to prevent double-sending.
+
+---
+
+## 6. Common Commands
+
+```bash
+# Local dev & tests (never runs network requests)
+.venv/bin/pytest -v
+DB_PATH=/tmp/test.db .venv/bin/appart-scraper scan-once --dry-run
+
+# Sync code to VM (preserves remote .env, .venv, data/)
+rsync -avz -e "ssh -o BatchMode=yes" --delete \
+  --exclude '.venv' --exclude '.git' --exclude '*.db*' --exclude '.env' \
+  --exclude 'data/' --exclude '__pycache__' --exclude '.pytest_cache' \
+  ./ <VM_USER>@<VM_HOST>:~/appart_scraper/
+
+# Remote VM checks & service restart
+ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'cd ~/appart_scraper && .venv/bin/pytest -v'
+ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'sudo systemctl restart appart-scraper && systemctl is-active appart-scraper'
+ssh -o BatchMode=yes <VM_USER>@<VM_HOST> 'sudo journalctl -u appart-scraper -n 30 --no-pager'
+```
+
+---
+
+## 7. Changelog / Decision Log
+
+- **2026-12-05:** Initial build & deployment completed.
+  - Built modular domain core, SQLite WAL storage, Tier 1 adapters (`flatfox`, `immobilier_ch`, `cogestim`, `regie_braun`), Tier 2 IMAP adapter (`email_alerts`), Telegram bot with 1-click French drafts & confirmed SMTP apply, and daily SMTP digest.
+  - Disabled `regie_braun` in default `config.yaml` after live VM check hit Cloudflare `403` from datacenter IP; fixed Flatfox 200-pin truncation.
+  - Added `APPLICANT_PHONE` / `APPLICANT_EMAIL` env overrides so personal contact details stay out of public git.
+  - Verified `37 passed` locally & on VM, live `send-digest` (`count=11`), Telegram live alerts (`alerts=11`), and `appart-scraper.service` `active` with `smtp_enabled=True` & `imap_enabled=True`.
+
+## 8. Next Steps / Backlog
+
+- [ ] User to point free saved-search email alerts on Homegate, ImmoScout24, and Comparis to the dedicated Tier 2 inbox, then verify real-world Tier 2 email parsing on live samples.
+- [ ] Renew Infomaniak VM before **2026-12-19** (or migrate to a permanent VPS using `deploy/appart-scraper.service` + `.env`).
+- [ ] Add additional friendly Vaud/Ouest-Lausannois régies (e.g., Bernard Nicod / Naef / Pilet & Renaud / Livit) as new `SourceAdapter` modules if needed.
+- [ ] Future Phase 2 (SaaS): multi-user `search_profiles`, auth/OAuth + KMS secrets (`TODO(security)` in `config.py`), web dashboard.

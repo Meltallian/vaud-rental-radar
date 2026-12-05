@@ -2,6 +2,8 @@
 
 Modular, CHF 0/month deterministic Swiss rental apartment aggregator and Telegram/Email alert bot focused on **Renens & Ouest lausannois (Vaud)**.
 
+> For coding agents and maintainers: see [`AGENT_HANDOFF.md`](AGENT_HANDOFF.md) and [`AGENTS.md`](AGENTS.md) for the live architecture trace, solved pitfalls, and deployment workflow.
+
 ## Architecture
 
 - **Tier 1 (Direct, CHF 0):**
