@@ -195,3 +195,64 @@ async def test_email_alerts_skips_when_imap_unset():
         assert res == []
     finally:
         db.close()
+
+
+def test_parse_tier2_sendgrid_tracked_immoscout_email():
+    html_is24 = """
+    <html><body>
+      <table><tr><td>
+        <a href="https://u38864477.ct.sendgrid.net/uni/ls/click?upn=u001.listing">
+          <img src="https://cdn.immoscout24.ch/f_auto/t_mail_notification_thumb/listings/v2/is24nif/4003682489/image/photo.jpg" />
+        </a>
+        <a href="https://u38864477.ct.sendgrid.net/uni/ls/click?upn=u001.listing">
+          Chemin Isabelle-de-Montolieu 187, 1010 Lausanne
+        </a>
+        <div>4.5 pièces</div>
+        <div>CHF 697.–</div>
+        <a href="https://u38864477.ct.sendgrid.net/uni/ls/click?upn=u001.listing">Contacte l'annonceur</a>
+      </td></tr></table>
+      <div>
+        <a href="https://u38864477.ct.sendgrid.net/ls/click?upn=u001.all">Voir tous les résultats</a>
+        <a href="https://u38864477.ct.sendgrid.net/ls/click?upn=u001.manage">Gérer l’alerte</a>
+        <a href="https://u38864477.ct.sendgrid.net/wf/unsubscribe?upn=u001.unsub">Se désinscrire</a>
+      </div>
+    </body></html>
+    """
+    items = parse_alert_email(
+        subject="1 nouveau résultat pour 'Appartement louer: Renens VD'",
+        sender="ImmoScout24 <noreply@notifications.immoscout24.ch>",
+        body_html=html_is24,
+    )
+    assert len(items) == 1
+    it = items[0]
+    assert it.source == "immoscout24_email"
+    assert it.source_id == "4003682489"
+    assert it.url == "https://www.immoscout24.ch/d/4003682489"
+    assert it.rooms == 4.5
+    assert it.postcode == "1010"
+    assert it.commune == "Lausanne"
+    assert it.address == "Chemin Isabelle-de-Montolieu 187"
+    assert it.rent_net == 697
+    assert it.image_url == (
+        "https://cdn.immoscout24.ch/f_auto/t_mail_notification_thumb/"
+        "listings/v2/is24nif/4003682489/image/photo.jpg"
+    )
+
+
+def test_parse_tier2_ignores_transactional_emails():
+    assert (
+        parse_alert_email(
+            subject="Activate your search alert 'Property for rent in Renens VD'",
+            sender="Homegate <noreply@notification.homegate.ch>",
+            body_html="<a href='https://www.homegate.ch/louer/1234567'>Activate</a>",
+        )
+        == []
+    )
+    assert (
+        parse_alert_email(
+            subject="=?UTF-8?Q?_Votre_code_de_v=C3=A9rification_ImmoScout24_?=",
+            sender="ImmoScout24 <info@auth.immoscout24.ch>",
+            body_text="Code: 123456",
+        )
+        == []
+    )

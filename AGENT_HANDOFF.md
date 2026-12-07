@@ -1,8 +1,8 @@
 # Agent Handoff & Engineering Trace (`vaud-rental-radar` / Frank)
 
-> **Last updated:** 2026-12-05  
+> **Last updated:** 2026-12-07  
 > **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
-> **Suite:** `37 passed` (`pytest -v` verified locally and on VM)
+> **Suite:** `39 passed` (`pytest -v` verified locally and on VM)
 
 ## 1. Objective & Architecture
 
@@ -64,6 +64,7 @@
 5. **URL-slug lease hints:** `immobilier.ch` temporary leases (`duree-determinee-jusqu-...`) appear in the URL slug even when the non-JS page body lacks full details; `classify_listing` inspects normalized URL slugs too.
 6. **Infomaniak Mail auth:** `mail.infomaniak.com` rejects the main web login password for IMAP (`993`) and SMTP (`587`/`465`); an Infomaniak **App/Device Password** is required.
 7. **Telegram `httpx` token logging:** `main.py` sets `httpx` and `httpcore` log levels to `WARNING` so bot API URLs containing `TELEGRAM_BOT_TOKEN` are never logged.
+8. **Tier 2 SendGrid click-tracking links:** ImmoScout24/Homegate notification emails wrap listing URLs in `*.ct.sendgrid.net/uni/ls/click?...` redirects rather than direct `immoscout24.ch` links. `email_alerts.py` filters out transactional/activation emails, walks up card containers for SendGrid links on known portals, extracts SMG listing IDs from `cdn.immoscout24.ch` image URLs to reconstruct canonical URLs (`https://www.immoscout24.ch/d/{id}`), and deduplicates repeated links per card.
 
 ---
 
@@ -110,6 +111,7 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status
   - Added `APPLICANT_PHONE` / `APPLICANT_EMAIL` env overrides so personal contact details stay out of public git.
   - Verified `37 passed` locally & on VM, live `send-digest` (`count=11`), Telegram live alerts (`alerts=11`), and `appart-scraper.service` `active` with `smtp_enabled=True` & `imap_enabled=True`.
   - Installed Antigravity CLI (`agy 1.5.25` at `~/.local/bin/agy`) and enabled `systemd` user linger (`Linger=yes`) on the VM for 24/7 phone Remote Control via `agy remote-control start`.
+- **2026-12-07:** Fixed Tier 2 SendGrid click-tracking email parsing (`email_alerts.py`) + added `Daily digest sent=...` logging (`main.py`) + 2 unit tests (`39 passed`). Note: `agy` on the VM hit Google `FAILED_PRECONDITION (400): User location is not supported` due to stale GeoIP on the VM IP block; remote workflow relies on GitHub + `AGENT_HANDOFF.md` / Claude Code on VM.
 
 ## 8. Next Steps / Backlog
 

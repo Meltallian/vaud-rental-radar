@@ -32,11 +32,37 @@ _PORTAL_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Ignore generic footer/unsubscribe/settings links inside alert emails
-_IGNORE_PATH_RE = re.compile(
-    r"(?:unsubscribe|abmelden|desabonner|settings|login|account|logo|tracking|pixel|privacy|help|faq|impressum)",
+_ANY_HTTP_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+_SENDGRID_CLICK_RE = re.compile(
+    r"https?://[^/]*sendgrid\.net/(?:uni/)?ls/click\?",
     re.IGNORECASE,
 )
+
+# Ignore generic footer/unsubscribe/settings links inside alert emails
+_IGNORE_PATH_RE = re.compile(
+    r"(?:unsubscribe|wf/unsubscribe|abmelden|desabonner|settings|login|account|logo|tracking|pixel|privacy|help|faq|impressum)",
+    re.IGNORECASE,
+)
+
+_IGNORE_LINK_TEXT_RE = re.compile(
+    r"(?:voir\s+tous|all\s+results|g[ée]rer\s+l|manage\s+alert|supprimer\s+l|delete\s+alert|"
+    r"se\s+d[ée]sinscrire|d[ée]sabonner|unsubscribe|locataire\s+de\s+remplacement|"
+    r"confidentialit|impressum|param[èe]tres)",
+    re.IGNORECASE,
+)
+
+_TRANSACTIONAL_SENDER_RE = re.compile(
+    r"(?:auth\.homegate\.ch|auth\.immoscout24\.ch|newsletter@)",
+    re.IGNORECASE,
+)
+_TRANSACTIONAL_SUBJECT_RE = re.compile(
+    r"(?:verification\s+code|code\s+de\s+v[ée]rification|activate\s+your\s+search\s+alert|"
+    r"active\s+ton\s+alerte|a\s+[ée]t[ée]\s+activ[ée]e|bienvenue|welcome|inscription)",
+    re.IGNORECASE,
+)
+_SMG_IMAGE_ID_RE = re.compile(r"/listings/v\d+/[^/]+/(\d{6,12})/image/", re.IGNORECASE)
+_PRICE_HINT_RE = re.compile(r"(?:\bchf\b|\bfr\.?\b)\s*\d|\d[\d'’ ]{2,}\s*(?:chf|fr\.?)", re.IGNORECASE)
+_ROOM_HINT_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:pi[eè]ces?|pces?|pcs|rooms?|zi)", re.IGNORECASE)
 
 
 def _decode_header_str(raw: str | None) -> str:
@@ -95,6 +121,45 @@ def _extract_source_id(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
 
 
+def _is_transactional_email(sender: str, subject: str) -> bool:
+    decoded_subj = _decode_header_str(subject)
+    return bool(
+        _TRANSACTIONAL_SENDER_RE.search(sender)
+        or _TRANSACTIONAL_SUBJECT_RE.search(decoded_subj)
+    )
+
+
+def _is_known_portal_email(sender: str, subject: str) -> bool:
+    return _detect_portal("", sender, _decode_header_str(subject)) != "email_alerts"
+
+
+def _canonicalize_tracked_listing(
+    href: str, portal: str, image_url: str | None
+) -> tuple[str, str | None]:
+    """Resolve SendGrid/tracked link to canonical portal URL when SMG listing ID is present."""
+    if image_url:
+        m = _SMG_IMAGE_ID_RE.search(image_url)
+        if m:
+            lid = m.group(1)
+            if portal == "immoscout24_email":
+                return f"https://www.immoscout24.ch/d/{lid}", lid
+            if portal == "homegate_email":
+                return f"https://www.homegate.ch/louer/{lid}", lid
+    return href, None
+
+
+def _extract_card_image(container: BeautifulSoup) -> str | None:
+    for img in container.select("img[src]"):
+        src = sanitize_url(str(img.get("src") or ""))
+        if not src:
+            continue
+        low = src.lower()
+        if any(bad in low for bad in ("logo", "icon", "pixel", "spacer", "badge", "tracking")):
+            continue
+        return src
+    return None
+
+
 def parse_alert_email(
     *,
     subject: str,
@@ -104,60 +169,118 @@ def parse_alert_email(
     message_id: str = "",
 ) -> list[RawListing]:
     """Deterministically parse Homegate, ImmoScout24, and Comparis alert emails."""
-    listings_by_url: dict[str, RawListing] = {}
+    del message_id
+    decoded_subject = _decode_header_str(subject)
+    if _is_transactional_email(sender, decoded_subject):
+        return []
+
+    known_portal = _is_known_portal_email(sender, decoded_subject)
+    listings_by_key: dict[str, RawListing] = {}
+    seen_cards: set[str] = set()
 
     if body_html:
         soup = BeautifulSoup(body_html, "html.parser")
         for a in soup.select("a[href]"):
             href = sanitize_url(str(a["href"]))
-            if not href or not _PORTAL_URL_RE.match(href) or not _is_listing_url(href):
+            if not href or _IGNORE_PATH_RE.search(href):
                 continue
 
-            # Walk up slightly to capture the enclosing email card block
+            link_text = collapse_whitespace(a.get_text(" "))
+            if link_text and _IGNORE_LINK_TEXT_RE.search(link_text):
+                continue
+
+            is_direct = bool(_PORTAL_URL_RE.match(href) and _is_listing_url(href))
+            is_tracked = bool(known_portal and _SENDGRID_CLICK_RE.match(href))
+            if not (is_direct or is_tracked):
+                continue
+
+            # Walk up to find enclosing listing card containing price + rooms/postcode
             container = a
-            for _ in range(3):
+            chosen = None
+            for _ in range(4):
                 if container.parent is None:
                     break
-                parent_text = collapse_whitespace(container.parent.get_text(" "))
-                if len(parent_text) > 250 and "chf" in parent_text.lower():
-                    container = container.parent
+                parent = container.parent
+                parent_text = collapse_whitespace(parent.get_text(" "))
+                has_price = bool(_PRICE_HINT_RE.search(parent_text))
+                has_detail = bool(
+                    _ROOM_HINT_RE.search(parent_text) or extract_postcode(parent_text)
+                )
+                if has_price and has_detail and len(parent_text) <= 900:
+                    chosen = parent
                     break
-                container = container.parent
+                if len(parent_text) > 900:
+                    break
+                container = parent
 
-            block_text = collapse_whitespace(container.get_text(" "))
+            if chosen is None:
+                if is_tracked:
+                    continue
+                chosen = container
+
+            block_text = collapse_whitespace(chosen.get_text(" "))
             if len(block_text) < 15:
-                block_text = collapse_whitespace(a.get_text(" ")) or subject
+                block_text = link_text or decoded_subject
+            if is_tracked and _IGNORE_LINK_TEXT_RE.search(block_text):
+                # Ensure tracked promo blocks like "Locataire de remplacement" aren't captured
+                if not (_PRICE_HINT_RE.search(block_text) and _ROOM_HINT_RE.search(block_text)):
+                    continue
 
-            _add_candidate(
-                listings_by_url,
-                url=href,
-                block_text=block_text,
-                sender=sender,
-                subject=subject,
+            image_url = _extract_card_image(chosen)
+            portal = _detect_portal(href, sender, decoded_subject)
+            canonical_url, explicit_id = _canonicalize_tracked_listing(
+                href, portal, image_url
             )
 
-    if body_text:
+            card_sig = (
+                f"{portal}:{explicit_id}"
+                if explicit_id
+                else f"txt:{hashlib.sha256(block_text[:200].encode('utf-8')).hexdigest()[:16]}"
+            )
+            if card_sig in seen_cards:
+                continue
+            seen_cards.add(card_sig)
+
+            _add_candidate(
+                listings_by_key,
+                url=canonical_url,
+                block_text=block_text,
+                sender=sender,
+                subject=decoded_subject,
+                explicit_source_id=explicit_id,
+                image_url=image_url,
+            )
+
+    if body_text and not listings_by_key:
         lines = body_text.splitlines()
         for idx, line in enumerate(lines):
-            for match in _PORTAL_URL_RE.findall(line):
+            for match in _ANY_HTTP_URL_RE.findall(line):
                 href = sanitize_url(match.rstrip(".,;)"))
-                if not href or not _is_listing_url(href):
+                if not href or _IGNORE_PATH_RE.search(href):
                     continue
-                if href in listings_by_url:
+                is_direct = bool(_PORTAL_URL_RE.match(href) and _is_listing_url(href))
+                is_tracked = bool(known_portal and _SENDGRID_CLICK_RE.match(href))
+                if not (is_direct or is_tracked):
                     continue
-                # Grab surrounding 4 lines of text for price/rooms/location
-                start = max(0, idx - 3)
-                end = min(len(lines), idx + 3)
+
+                start = max(0, idx - 2)
+                end = min(len(lines), idx + 6)
                 block_text = collapse_whitespace(" ".join(lines[start:end]))
+                if is_tracked:
+                    if not (
+                        _PRICE_HINT_RE.search(block_text)
+                        and (_ROOM_HINT_RE.search(block_text) or extract_postcode(block_text))
+                    ):
+                        continue
                 _add_candidate(
-                    listings_by_url,
+                    listings_by_key,
                     url=href,
-                    block_text=block_text or subject,
+                    block_text=block_text or decoded_subject,
                     sender=sender,
-                    subject=subject,
+                    subject=decoded_subject,
                 )
 
-    return list(listings_by_url.values())
+    return list(listings_by_key.values())
 
 
 def _add_candidate(
@@ -167,6 +290,8 @@ def _add_candidate(
     block_text: str,
     sender: str,
     subject: str,
+    explicit_source_id: str | None = None,
+    image_url: str | None = None,
 ) -> None:
     clean_url = url.split("#", 1)[0]
     if clean_url in store:
@@ -179,6 +304,7 @@ def _add_candidate(
     postcode = extract_postcode(block_text)
 
     commune: str | None = None
+    address: str | None = None
     if postcode:
         m = re.search(
             rf"\b{postcode}\s+([A-ZÀ-ÿa-z\- ]{{2,30}}?)(?=\s+(?:CHF|Fr\.?|\d)|[·,|/\n]|$)",
@@ -186,6 +312,18 @@ def _add_candidate(
         )
         if m:
             commune = m.group(1).strip(" ,.-")
+        addr_m = re.search(
+            rf"([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9'’\-.\s]{{4,60}}?)\s*,?\s*\b{postcode}\b",
+            block_text,
+        )
+        if addr_m:
+            cand_addr = addr_m.group(1).strip(" ,.-")
+            if len(cand_addr) >= 5 and not any(
+                skip in cand_addr.lower()
+                for skip in ("pièces", "chf", "critères", "résultat", "alerte")
+            ):
+                address = cand_addr
+
     if not commune:
         for town in (
             "Renens",
@@ -205,7 +343,7 @@ def _add_candidate(
     title = block_text[:110] if block_text else f"Annonce {portal}"
     store[clean_url] = RawListing(
         source=portal,
-        source_id=_extract_source_id(clean_url),
+        source_id=explicit_source_id or _extract_source_id(clean_url),
         tier=2,
         url=clean_url,
         title=title,
@@ -219,6 +357,8 @@ def _add_candidate(
         surface_m2=surface,
         postcode=postcode,
         commune=commune,
+        address=address,
+        image_url=image_url,
     )
 
 

@@ -214,8 +214,13 @@ async def _cmd_run(settings: EnvSettings, app_config: AppConfig) -> int:
                             )
                             date_label = now.strftime("%d.%m.%Y")
                             if email_service.is_enabled and settings.digest_to:
-                                await email_service.send_daily_digest(
+                                sent = await email_service.send_daily_digest(
                                     listings, date_label=date_label
+                                )
+                                logger.info(
+                                    "Daily digest sent=%s count=%d",
+                                    sent,
+                                    len(listings),
                                 )
                             elif telegram.is_configured and settings.authorized_chat_id:
                                 plain, _ = render_digest_content(listings, date_label)
