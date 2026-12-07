@@ -256,3 +256,41 @@ def test_parse_tier2_ignores_transactional_emails():
         )
         == []
     )
+
+
+def test_parse_tier2_multi_listing_sendgrid_homegate_email():
+    html_hg = """
+    <html><body>
+      <table>
+        <tr>
+          <td>
+            <a href="https://u8489473.ct.sendgrid.net/ls/click?upn=u001.listingA">
+              Rue Pichard 9, 1003 Lausanne
+            </a>
+            <div>86 m2 · 4 rooms · CHF 1,400.–</div>
+          </td>
+        </tr>
+        <tr>
+          <td>
+            <a href="https://u8489473.ct.sendgrid.net/ls/click?upn=u001.listingB">
+              Chemin de Montelly 15, 1007 Lausanne
+            </a>
+            <div>138 m2 · 3.5 rooms · CHF 1,500.–</div>
+          </td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    items = parse_alert_email(
+        subject="2 matches for 'Property for rent in Renens VD'",
+        sender="Homegate <noreply@notifications.homegate.ch>",
+        body_html=html_hg,
+    )
+    assert len(items) == 2
+    assert items[0].source_id != items[1].source_id
+    assert items[0].source_id != "8489473"
+    assert items[1].source_id != "8489473"
+    assert [it.rent_net for it in items] == [1400, 1500]
+    assert [it.postcode for it in items] == ["1003", "1007"]
+    assert [it.rooms for it in items] == [4.0, 3.5]
+    assert [it.surface_m2 for it in items] == [86.0, 138.0]

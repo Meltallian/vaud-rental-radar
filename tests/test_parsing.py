@@ -13,10 +13,22 @@ from appart_scraper.domain.parsing import (
 
 def test_parse_chf_amount_variants():
     assert parse_chf_amount("CHF 1'400.-") == 1400
+    assert parse_chf_amount("CHF 1,400.–") == 1400
     assert parse_chf_amount("CHF 1’590.– / mois") == 1590
     assert parse_chf_amount("1 600 CHF") == 1600
     assert parse_chf_amount("1450.00") == 1450
+    assert parse_chf_amount("1400,50") == 1400
     assert parse_chf_amount("gratuit") is None
+
+
+def test_parse_rent_text_english_comma_format():
+    net, chg, total, unknown = parse_rent_text(
+        "Rue Pichard 9, 1003 Lausanne 86 m2 4 rooms CHF 1,400.–"
+    )
+    assert net == 1400
+    assert chg is None
+    assert total is None
+    assert unknown is True
 
 
 def test_parse_rent_text_immobilier_ch_format():

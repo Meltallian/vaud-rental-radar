@@ -115,10 +115,13 @@ def _is_listing_url(url: str) -> bool:
 
 
 def _extract_source_id(url: str) -> str:
-    m = re.search(r"(\d{5,})", url)
-    if m:
-        return m.group(1)
-    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    if any(p in host for p in ("homegate.ch", "immoscout24.ch", "comparis.ch")):
+        m = re.search(r"(\d{5,})", parsed.path)
+        if m:
+            return m.group(1)
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:20]
 
 
 def _is_transactional_email(sender: str, subject: str) -> bool:
@@ -148,7 +151,8 @@ def _canonicalize_tracked_listing(
     return href, None
 
 
-def _extract_card_image(container: BeautifulSoup) -> str | None:
+def _extract_card_images(container: BeautifulSoup) -> list[str]:
+    found: list[str] = []
     for img in container.select("img[src]"):
         src = sanitize_url(str(img.get("src") or ""))
         if not src:
@@ -156,7 +160,25 @@ def _extract_card_image(container: BeautifulSoup) -> str | None:
         low = src.lower()
         if any(bad in low for bad in ("logo", "icon", "pixel", "spacer", "badge", "tracking")):
             continue
-        return src
+        if src not in found:
+            found.append(src)
+    return found
+
+
+def _extract_card_image(chosen: BeautifulSoup) -> str | None:
+    imgs = _extract_card_images(chosen)
+    if imgs:
+        return imgs[0]
+    cur = chosen
+    for _ in range(2):
+        if cur.parent is None:
+            break
+        cur = cur.parent
+        if len(collapse_whitespace(cur.get_text(" "))) > 1500:
+            break
+        imgs = _extract_card_images(cur)
+        if len(imgs) == 1:
+            return imgs[0]
     return None
 
 

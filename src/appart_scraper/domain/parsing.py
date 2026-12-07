@@ -21,8 +21,9 @@ def parse_chf_amount(text: str | None) -> int | None:
     raw = match.group(1).strip()
     # Strip trailing Swiss price punctuation like ".-" or ".–"
     raw = re.sub(r"[.,][\-–—]+$", "", raw)
-    # Remove thousand separators (spaces, apostrophes)
+    # Remove thousand separators (spaces, apostrophes, and English 3-digit commas like 1,400)
     digits = raw.replace("'", "").replace(" ", "")
+    digits = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", digits)
     # Handle decimal cents like 1400.00 or 1400,50
     if "." in digits or "," in digits:
         digits = digits.replace(",", ".")
@@ -112,8 +113,8 @@ def parse_rent_text(text: str | None) -> tuple[int | None, int | None, int | Non
 
     # Prefer currency- or "/mois"-anchored amount so street numbers / room counts are not matched
     anchored_m = re.search(
-        r"(?:chf|fr\.?)\s*([\d'\s]{3,10}(?:[.,][\-–—]+)?)|"
-        r"([\d'\s]{3,10}(?:[.,][\-–—]+)?)\s*(?:chf|fr\.?|/\s*mois)",
+        r"(?:chf|fr\.?)\s*([\d',\s]{3,10}(?:[.,][\-–—]+)?)|"
+        r"([\d',\s]{3,10}(?:[.,][\-–—]+)?)\s*(?:chf|fr\.?|/\s*mois)",
         lower,
     )
     if anchored_m:

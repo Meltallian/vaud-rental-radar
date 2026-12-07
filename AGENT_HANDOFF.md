@@ -2,14 +2,14 @@
 
 > **Last updated:** 2026-12-07  
 > **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
-> **Suite:** `39 passed` (`pytest -v` verified locally and on VM)
+> **Suite:** `41 passed` (`pytest -v` verified locally and on VM)
 
 ## 1. Objective & Architecture
 
 - **Goal:** Option A personal rental-hunting aggregator & alert engine for **Renens and Ouest lausannois (Vaud, Switzerland)**, designed cleanly with modular adapters and SQLite schema so multi-user SaaS features can be added later.
 - **Cost & Philosophy:** **CHF 0/month** deterministic pipeline — no LLM calls. All parsing, lease classification, filtering, and deduplication are deterministic Python functions covered by unit tests.
 - **Core criteria (`config.yaml`):**
-  - Zone: Postcodes `1020, 1022, 1023, 1024, 1025, 1030, 1008`, Ouest lausannois communes, or within `5.5 km` of Renens center (`46.5380, 6.5887`).
+  - Zone: Postcodes `1020, 1022, 1023, 1024, 1025, 1030, 1008` + West/Central Lausanne (`1003, 1004, 1007, 1018`), Ouest lausannois communes, or within `5.5 km` of Renens center (`46.5380, 6.5887`).
   - Price: `<= CHF 1,600/month` **charges comprises** (`rent_total_cc`). If charges are missing, allow only if `rent_net <= 1600` and attach `charges_unknown` warning.
   - Size: `>= 2.5` rooms, `>= 50 m²` (`allow_missing_surface_for_tier2: true` with `surface_unknown` warning).
   - Lease types: Allow `standard` + `reprise_de_bail`; reject `colocation` (incl. coliving), `sous_location`, and `temporary`; `meublé` is allowed and tagged.
@@ -65,6 +65,7 @@
 6. **Infomaniak Mail auth:** `mail.infomaniak.com` rejects the main web login password for IMAP (`993`) and SMTP (`587`/`465`); an Infomaniak **App/Device Password** is required.
 7. **Telegram `httpx` token logging:** `main.py` sets `httpx` and `httpcore` log levels to `WARNING` so bot API URLs containing `TELEGRAM_BOT_TOKEN` are never logged.
 8. **Tier 2 SendGrid click-tracking links:** ImmoScout24/Homegate notification emails wrap listing URLs in `*.ct.sendgrid.net/uni/ls/click?...` redirects rather than direct `immoscout24.ch` links. `email_alerts.py` filters out transactional/activation emails, walks up card containers for SendGrid links on known portals, extracts SMG listing IDs from `cdn.immoscout24.ch` image URLs to reconstruct canonical URLs (`https://www.immoscout24.ch/d/{id}`), and deduplicates repeated links per card.
+9. **SendGrid hostname ID collision & English `CHF 1,400` comma:** `_extract_source_id` must only extract numeric IDs from paths on real portal hosts (never `u8489473` / `u38864477` in SendGrid subdomains), falling back to a URL SHA-256 hash so multi-listing alerts don't collide. `parse_chf_amount` strips English 3-digit thousands commas (`1,400`) before decimal handling.
 
 ---
 
@@ -112,6 +113,7 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status
   - Verified `37 passed` locally & on VM, live `send-digest` (`count=11`), Telegram live alerts (`alerts=11`), and `appart-scraper.service` `active` with `smtp_enabled=True` & `imap_enabled=True`.
   - Installed Antigravity CLI (`agy 1.5.25` at `~/.local/bin/agy`) and enabled `systemd` user linger (`Linger=yes`) on the VM for 24/7 phone Remote Control via `agy remote-control start`.
 - **2026-12-07:** Fixed Tier 2 SendGrid click-tracking email parsing (`email_alerts.py`) + added `Daily digest sent=...` logging (`main.py`) + 2 unit tests (`39 passed`). Note: `agy` on the VM hit Google `FAILED_PRECONDITION (400): User location is not supported` due to stale GeoIP on the VM IP block; remote workflow relies on GitHub + `AGENT_HANDOFF.md` / Claude Code on VM.
+- **2026-12-07 (evening):** Fixed English `CHF 1,400` comma thousands parsing (`parsing.py`), SendGrid `u<digits>` hostname `source_id` collision & sibling-cell image lookup (`email_alerts.py`), and aligned `1003, 1004, 1007, 1018` Lausanne postcodes in `config.yaml`/`models.py` for GPS-less Tier 2 emails (`41 passed`).
 
 ## 8. Next Steps / Backlog
 

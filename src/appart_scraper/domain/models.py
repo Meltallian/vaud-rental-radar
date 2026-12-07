@@ -90,7 +90,19 @@ class SearchCriteria(BaseModel):
     center_lon: float = 6.5887
     max_distance_km: float = 5.5
     allowed_postcodes: list[str] = Field(
-        default_factory=lambda: ["1020", "1022", "1023", "1024", "1025", "1030", "1008"]
+        default_factory=lambda: [
+            "1020",
+            "1022",
+            "1023",
+            "1024",
+            "1025",
+            "1030",
+            "1008",
+            "1003",
+            "1004",
+            "1007",
+            "1018",
+        ]
     )
     allowed_communes: list[str] = Field(
         default_factory=lambda: [

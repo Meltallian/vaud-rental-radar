@@ -21,6 +21,10 @@ criteria:
     - "1025"  # Saint-Sulpice VD
     - "1030"  # Bussigny
     - "1008"  # Prilly / Jouxtens-Mézery
+    - "1003"  # Lausanne Centre / Flon (within 5.5 km radius)
+    - "1004"  # Lausanne Ouest / Sévelin (within 5.5 km radius)
+    - "1007"  # Lausanne Sous-Gare / Montelly / Cour (within 5.5 km radius)
+    - "1018"  # Lausanne Pontaise / Bossons (within 5.5 km radius)
   allowed_communes:
     - renens
     - renens vd
