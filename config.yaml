@@ -42,6 +42,8 @@ criteria:
 
 schedule:
   poll_interval_minutes: 15
+  # Instant Telegram alerts remain enabled; daily recap email is disabled.
+  daily_digest_enabled: false
   daily_digest_hour: 19
   daily_digest_minute: 30
   timezone: Europe/Zurich

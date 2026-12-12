@@ -194,6 +194,9 @@ async def _cmd_run(settings: EnvSettings, app_config: AppConfig) -> int:
                             pass
 
             async def digest_loop() -> None:
+                if not app_config.schedule.daily_digest_enabled:
+                    logger.info("Daily digest disabled via config (daily_digest_enabled=False).")
+                    return
                 tz = ZoneInfo(app_config.schedule.timezone)
                 last_sent_date: str | None = None
                 while not stop_event.is_set():

@@ -213,3 +213,12 @@ def test_applicant_env_overrides(monkeypatch, tmp_path):
     cfg = load_app_config(tmp_path / "missing.yaml", settings)
     assert cfg.applicant.phone == "+41 79 000 00 00"
     assert cfg.applicant.email == "test.applicant@example.ch"
+
+
+def test_daily_digest_disabled_in_config_yaml():
+    from pathlib import Path
+    from appart_scraper.config import ScheduleConfig
+
+    assert ScheduleConfig().daily_digest_enabled is True
+    cfg = load_app_config(Path("config.yaml"), EnvSettings(_env_file=None))
+    assert cfg.schedule.daily_digest_enabled is False

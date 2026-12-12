@@ -14,6 +14,7 @@ class ScheduleConfig(BaseModel):
     """Scheduler timing settings."""
 
     poll_interval_minutes: int = Field(default=15, ge=1, le=1440)
+    daily_digest_enabled: bool = True
     daily_digest_hour: int = Field(default=19, ge=0, le=23)
     daily_digest_minute: int = Field(default=30, ge=0, le=59)
     timezone: str = "Europe/Zurich"

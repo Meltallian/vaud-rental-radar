@@ -1,6 +1,6 @@
 # Agent Handoff & Engineering Trace (`vaud-rental-radar` / Frank)
 
-> **Last updated:** 2026-12-07  
+> **Last updated:** 2026-12-12  
 > **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
 > **Suite:** `41 passed` (`pytest -v` verified locally and on VM)
 
@@ -13,7 +13,7 @@
   - Price: `<= CHF 1,600/month` **charges comprises** (`rent_total_cc`). If charges are missing, allow only if `rent_net <= 1600` and attach `charges_unknown` warning.
   - Size: `>= 2.5` rooms, `>= 50 m²` (`allow_missing_surface_for_tier2: true` with `surface_unknown` warning).
   - Lease types: Allow `standard` + `reprise_de_bail`; reject `colocation` (incl. coliving), `sous_location`, and `temporary`; `meublé` is allowed and tagged.
-- **Schedule:** Polls every **15 minutes** (`poll_interval_minutes: 15`); sends daily HTML/text digest at **19:30 `Europe/Zurich`**.
+- **Schedule:** Polls every **15 minutes** (`poll_interval_minutes: 15`); daily recap email is **disabled** (`daily_digest_enabled: false` in `config.yaml`) — real-time Telegram alerts only.
 
 ---
 
@@ -114,6 +114,8 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status
   - Installed Antigravity CLI (`agy 1.5.25` at `~/.local/bin/agy`) and enabled `systemd` user linger (`Linger=yes`) on the VM for 24/7 phone Remote Control via `agy remote-control start`.
 - **2026-12-07:** Fixed Tier 2 SendGrid click-tracking email parsing (`email_alerts.py`) + added `Daily digest sent=...` logging (`main.py`) + 2 unit tests (`39 passed`). Note: `agy` on the VM hit Google `FAILED_PRECONDITION (400): User location is not supported` due to stale GeoIP on the VM IP block; remote workflow relies on GitHub + `AGENT_HANDOFF.md` / Claude Code on VM.
 - **2026-12-07 (evening):** Fixed English `CHF 1,400` comma thousands parsing (`parsing.py`), SendGrid `u<digits>` hostname `source_id` collision & sibling-cell image lookup (`email_alerts.py`), and aligned `1003, 1004, 1007, 1018` Lausanne postcodes in `config.yaml`/`models.py` for GPS-less Tier 2 emails (`41 passed`).
+
+- **2026-12-12:** Disabled daily recap email (`schedule.daily_digest_enabled: false` in `config.yaml`, `ScheduleConfig`, and `digest_loop()` in `main.py`). Instant Telegram notifications and manual `/digest` / `send-digest` remain intact (`42 passed`). Synced to `https://github.com/Meltallian/vaud-rental-radar`.
 
 ## 8. Next Steps / Backlog
 
