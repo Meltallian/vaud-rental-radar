@@ -234,6 +234,25 @@ async def _cmd_run(settings: EnvSettings, app_config: AppConfig) -> int:
                                 )
                         except Exception as exc:
                             logger.warning("Daily digest error: %s", type(exc).__name__)
+
+                        for sub in app_config.subscribers:
+                            if (
+                                sub.send_digest_email
+                                and sub.applicant.email
+                                and email_service.is_enabled
+                            ):
+                                try:
+                                    await email_service.send_daily_digest(
+                                        listings,
+                                        to_email=sub.applicant.email,
+                                        date_label=now.strftime("%d.%m.%Y"),
+                                    )
+                                except Exception as exc:
+                                    logger.warning(
+                                        "Subscriber digest error (%s): %s",
+                                        sub.id,
+                                        type(exc).__name__,
+                                    )
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=60.0)
                     except TimeoutError:

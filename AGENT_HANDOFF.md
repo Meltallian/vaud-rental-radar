@@ -1,8 +1,8 @@
 # Agent Handoff & Engineering Trace (`vaud-rental-radar` / Frank)
 
-> **Last updated:** 2026-12-12  
+> **Last updated:** 2026-12-14  
 > **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
-> **Suite:** `41 passed` (`pytest -v` verified locally and on VM)
+> **Suite:** `45 passed` (`pytest -v` verified locally and on VM)
 
 ## 1. Objective & Architecture
 
@@ -19,20 +19,20 @@
 
 ## 2. Module Map
 
-- `src/appart_scraper/config.py`: `EnvSettings` (`pydantic-settings`) + `load_app_config(path, settings)` loading `config.yaml` and applying private `APPLICANT_PHONE` / `APPLICANT_EMAIL` overrides. Masks secrets in `redacted_summary()`.
+- `src/appart_scraper/config.py`: `EnvSettings` (`pydantic-settings`), `load_subscribers(path)` for optional gitignored `private/subscribers.yaml`, and `load_app_config(path, settings)` loading `config.yaml` and applying private `APPLICANT_PHONE` / `APPLICANT_EMAIL` overrides. Masks secrets in `redacted_summary()`.
 - `src/appart_scraper/domain/`:
-  - `models.py`: `LeaseType`, `RawListing`, `NormalizedListing`, `SearchCriteria`, `FilterDecision`, `SourceHealth`, `ApplicantProfile`.
+  - `models.py`: `LeaseType`, `RawListing`, `NormalizedListing`, `SearchCriteria`, `FilterDecision`, `SourceHealth`, `ApplicantProfile`, `SubscriberConfig`.
   - `parsing.py`: CHF parser, multi-format rent breakdown parser (`parse_rent_text`), rooms/surface parsers, `extract_postcode`, `normalize_commune`, `haversine_km`, `sanitize_url` (`http`/`https` only), `validate_email_address` (rejects CR/LF).
   - `classifier.py`: Deterministic FR/EN classifier (`COLOCATION > SOUS_LOCATION > TEMPORARY > REPRISE_DE_BAIL > STANDARD`), including URL slug hints (`duree-determinee`) and negation handling (`pas de colocation`).
   - `filters.py`: `evaluate_listing(listing, criteria)`.
   - `dedup.py`: Cross-source `compute_dedup_key` (location + rooms + 50 CHF bucket + 5 m² bucket + normalized street or geo grid).
-- `src/appart_scraper/storage/db.py`: SQLite WAL database (`listings`, `listing_sources`, `notifications`, `applications`, `source_health`, `processed_emails`), 100% parameterized queries. Cross-source merges attach to `listing_sources` and avoid re-alerting.
+- `src/appart_scraper/storage/db.py`: SQLite WAL database (`listings`, `listing_sources`, `notifications`, `applications`, `source_health`, `processed_emails`, `subscriber_bindings`), 100% parameterized queries. Cross-source merges attach to `listing_sources` and avoid re-alerting; per-subscriber Telegram delivery tracks `telegram:<chat_id>` channels independently.
 - `src/appart_scraper/sources/`:
   - `base.py`: `SourceAdapter` ABC, hardened `httpx.AsyncClient` (`verify=True`, 5 MB response cap), `extract_contact_email`.
   - `flatfox.py`, `immobilier_ch.py`, `cogestim.py`, `regie_braun.py`, `email_alerts.py`, `registry.py`.
 - `src/appart_scraper/notifiers/`:
   - `drafts.py`: French visit-request generator (`standard` vs `reprise_de_bail`).
-  - `telegram.py`: Fail-closed Telegram bot (`@FrankTheScrapperOfTheRiviera_bot`), HTML-escaped photo/text alerts, `/start`, `/scan`, `/status`, `/criteria`, `/digest`, and callbacks (`draft:<id>`, `send_confirm:<id>`, `send_exec:<id>`, `send_cancel:<id>`).
+  - `telegram.py`: Fail-closed Telegram bot (`@FrankTheScrapperOfTheRiviera_bot`), HTML-escaped photo/text alerts, `/start` (plus one-time `?start=<invite_code>` onboarding for extra subscribers using constant-time `hmac.compare_digest` stored in `subscriber_bindings`), `/scan`, `/status`, `/criteria`, `/digest`, and callbacks (`draft:<id>`, `send_confirm:<id>`, `send_exec:<id>`, `send_cancel:<id>`) using per-chat `ApplicantProfile` and per-subscriber `allow_direct_smtp` gating.
   - `email_service.py`: SMTP TLS (`465` SSL / `587` STARTTLS) daily HTML/text digest + header-injection-checked visit inquiry sender.
 - `src/appart_scraper/pipeline/runner.py`: `AppartPipeline` with per-adapter fault isolation and `consecutive_failures == 3` Telegram alert.
 - `src/appart_scraper/main.py`: CLI (`run`, `scan-once [--dry-run]`, `send-digest [--dry-run]`).
@@ -71,12 +71,12 @@
 
 ## 5. Security Invariants (Must Never Regress)
 
-- No hardcoded secrets or PII in git (`AGENTS.md`, `.gitignore`, `.env` `chmod 600` on VM).
+- No hardcoded secrets or PII in git (`AGENTS.md`, `.gitignore` including `private/`, `.env` `chmod 600` on VM, `private/subscribers.yaml` `chmod 600` on VM).
 - All SQLite queries use `?` placeholders; never interpolate strings into SQL.
 - All scraped fields are `html.escape()`d before Telegram HTML or Email HTML rendering.
 - All scraped URLs pass `sanitize_url()` (`http`/`https` only).
 - `EmailService.send_visit_inquiry` validates addresses and rejects `\r`/`\n` in headers.
-- `TelegramNotifier` fails closed on unauthorized `chat_id`s; `applications` table enforces `UNIQUE(listing_id)` to prevent double-sending.
+- `TelegramNotifier` fails closed on unauthorized `chat_id`s; one-time invite codes use `hmac.compare_digest` and atomic SQLite `INSERT OR IGNORE` binding without logging invite arguments; extra subscribers default to `allow_direct_smtp: false`; `applications` table enforces `UNIQUE(listing_id)` to prevent double-sending.
 
 ---
 
@@ -87,10 +87,10 @@
 .venv/bin/pytest -v
 DB_PATH=/tmp/test.db .venv/bin/appart-scraper scan-once --dry-run
 
-# Sync code to VM (preserves remote .env, .venv, data/)
+# Sync code to VM (preserves remote .env, .venv, data/, private/)
 rsync -avz -e "ssh -o BatchMode=yes" --delete \
   --exclude '.venv' --exclude '.git' --exclude '*.db*' --exclude '.env' \
-  --exclude 'data/' --exclude '__pycache__' --exclude '.pytest_cache' \
+  --exclude 'data/' --exclude 'private/' --exclude '__pycache__' --exclude '.pytest_cache' \
   ./ <VM_USER>@<VM_HOST>:~/appart_scraper/
 
 # Remote VM checks & service restart
@@ -114,8 +114,8 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status
   - Installed Antigravity CLI (`agy 1.5.25` at `~/.local/bin/agy`) and enabled `systemd` user linger (`Linger=yes`) on the VM for 24/7 phone Remote Control via `agy remote-control start`.
 - **2026-12-07:** Fixed Tier 2 SendGrid click-tracking email parsing (`email_alerts.py`) + added `Daily digest sent=...` logging (`main.py`) + 2 unit tests (`39 passed`). Note: `agy` on the VM hit Google `FAILED_PRECONDITION (400): User location is not supported` due to stale GeoIP on the VM IP block; remote workflow relies on GitHub + `AGENT_HANDOFF.md` / Claude Code on VM.
 - **2026-12-07 (evening):** Fixed English `CHF 1,400` comma thousands parsing (`parsing.py`), SendGrid `u<digits>` hostname `source_id` collision & sibling-cell image lookup (`email_alerts.py`), and aligned `1003, 1004, 1007, 1018` Lausanne postcodes in `config.yaml`/`models.py` for GPS-less Tier 2 emails (`41 passed`).
-
 - **2026-12-12:** Disabled daily recap email (`schedule.daily_digest_enabled: false` in `config.yaml`, `ScheduleConfig`, and `digest_loop()` in `main.py`). Instant Telegram notifications and manual `/digest` / `send-digest` remain intact (`42 passed`). Synced to `https://github.com/Meltallian/vaud-rental-radar`.
+- **2026-12-14:** Added fail-closed multi-subscriber support (`SubscriberConfig`, gitignored `private/subscribers.yaml` + `examples/subscribers.example.yaml`, SQLite `subscriber_bindings`, one-time `/start <invite_code>` onboarding via `hmac.compare_digest`, per-subscriber `ApplicantProfile` drafts, and `allow_direct_smtp` / `send_digest_email` controls). Verified `45 passed` offline.
 
 ## 8. Next Steps / Backlog
 

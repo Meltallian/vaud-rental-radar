@@ -1,8 +1,19 @@
 import httpx
 import pytest
 
-from appart_scraper.config import AppConfig, EnvSettings, load_app_config
-from appart_scraper.domain.models import FilterDecision, LeaseType, NormalizedListing
+from appart_scraper.config import (
+    AppConfig,
+    EnvSettings,
+    load_app_config,
+    load_subscribers,
+)
+from appart_scraper.domain.models import (
+    ApplicantProfile,
+    FilterDecision,
+    LeaseType,
+    NormalizedListing,
+    SubscriberConfig,
+)
 from appart_scraper.notifiers.drafts import build_visit_request_draft
 from appart_scraper.notifiers.email_service import EmailService, render_digest_content
 from appart_scraper.notifiers.telegram import (
@@ -222,3 +233,142 @@ def test_daily_digest_disabled_in_config_yaml():
     assert ScheduleConfig().daily_digest_enabled is True
     cfg = load_app_config(Path("config.yaml"), EnvSettings(_env_file=None))
     assert cfg.schedule.daily_digest_enabled is False
+
+
+def test_load_subscribers_yaml_and_missing_fallback(monkeypatch, tmp_path):
+    missing_path = tmp_path / "does_not_exist.yaml"
+    assert load_subscribers(missing_path) == []
+
+    sub_file = tmp_path / "subscribers.yaml"
+    sub_file.write_text(
+        """
+subscribers:
+  - id: friend_one
+    chat_id: null
+    invite_code: "token-alpha-123"
+    allow_direct_smtp: false
+    send_digest_email: true
+    applicant:
+      full_name: "Claire Example"
+      phone: "+41 79 111 22 33"
+      email: "claire.example@example.ch"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SUBSCRIBERS_PATH", str(sub_file))
+    settings = EnvSettings(_env_file=None)
+    cfg = load_app_config(tmp_path / "missing.yaml", settings)
+    assert len(cfg.subscribers) == 1
+    assert cfg.subscribers[0].id == "friend_one"
+    assert cfg.subscribers[0].invite_code == "token-alpha-123"
+    assert cfg.subscribers[0].allow_direct_smtp is False
+    assert cfg.subscribers[0].send_digest_email is True
+    assert cfg.subscribers[0].applicant.full_name == "Claire Example"
+
+
+@pytest.mark.asyncio
+async def test_subscriber_one_time_invite_claim_and_fail_closed(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:secret")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "11111")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.ch")
+    monkeypatch.setenv("SMTP_USER", "bot@example.ch")
+    monkeypatch.setenv("SMTP_PASSWORD", "super-secret-pw")
+    monkeypatch.setenv("SMTP_FROM", "bot@example.ch")
+    settings = EnvSettings(_env_file=None)
+
+    app_cfg = AppConfig(
+        subscribers=[
+            SubscriberConfig(
+                id="friend_two",
+                chat_id=None,
+                invite_code="code1-valid-token",
+                allow_direct_smtp=False,
+                send_digest_email=False,
+                applicant=ApplicantProfile(
+                    full_name="Claire Example",
+                    phone="+41 79 111 22 33",
+                    email="claire.example@example.ch",
+                ),
+            )
+        ]
+    )
+
+    db = Database(":memory:")
+    lid, _ = db.upsert_listing(_sample_listing(), FilterDecision(matched=True))
+
+    sent_messages: list[tuple[int, str]] = []
+    emailed: list[str] = []
+    owner_digest_calls = 0
+
+    async def fake_owner_digest() -> str:
+        nonlocal owner_digest_calls
+        owner_digest_calls += 1
+        return "owner-digest"
+
+    async with httpx.AsyncClient() as client:
+        email_srv = EmailService(settings)
+
+        async def fake_send_email(*, to_email, subject, body, reply_to=None):
+            emailed.append(to_email)
+
+        email_srv.send_visit_inquiry = fake_send_email  # type: ignore[method-assign]
+
+        tg = TelegramNotifier(
+            settings=settings,
+            app_config=app_cfg,
+            db=db,
+            email_service=email_srv,
+            http_client=client,
+            on_manual_digest=fake_owner_digest,
+        )
+
+        async def fake_send_text(chat_id: int, text: str, **kwargs):
+            sent_messages.append((chat_id, text))
+
+        async def fake_cb(cb_id: str, text: str = ""):
+            return None
+
+        tg.send_text = fake_send_text  # type: ignore[method-assign]
+        tg._answer_callback = fake_cb  # type: ignore[method-assign]
+
+        # Wrong invite code is rejected silently
+        await tg.handle_update({"message": {"chat": {"id": 22222}, "text": "/start wrong-code"}})
+        assert sent_messages == []
+
+        # Valid one-time invite claims subscriber, welcomes her, and alerts owner
+        await tg.handle_update({"message": {"chat": {"id": 22222}, "text": "/start code1-valid-token"}})
+        assert db.get_subscriber_bindings() == {"friend_two": 22222}
+        assert any(cid == 22222 and "Bienvenue" in msg for cid, msg in sent_messages)
+        assert any(cid == 11111 and "Claire Example" in msg for cid, msg in sent_messages)
+
+        # Second stranger trying to reuse the same invite code is rejected fail-closed
+        sent_messages.clear()
+        await tg.handle_update({"message": {"chat": {"id": 33333}, "text": "/start code1-valid-token"}})
+        assert sent_messages == []
+
+        # Bound subscriber can run /criteria and /digest (without calling owner's callback)
+        await tg.handle_update({"message": {"chat": {"id": 22222}, "text": "/criteria"}})
+        await tg.handle_update({"message": {"chat": {"id": 22222}, "text": "/digest"}})
+        assert owner_digest_calls == 0
+        assert any(cid == 22222 and "Critères actifs" in msg for cid, msg in sent_messages)
+        assert any(cid == 22222 and "Frank Immo" in msg for cid, msg in sent_messages)
+
+        # Draft uses subscriber's own ApplicantProfile
+        sent_messages.clear()
+        await tg.handle_update(
+            {"callback_query": {"id": "cb1", "message": {"chat": {"id": 22222}}, "data": f"draft:{lid}"}}
+        )
+        assert any(cid == 22222 and "Claire Example" in msg and "+41 79 111 22 33" in msg for cid, msg in sent_messages)
+
+        # Direct SMTP callbacks are blocked when allow_direct_smtp=False
+        sent_messages.clear()
+        await tg.handle_update(
+            {"callback_query": {"id": "cb2", "message": {"chat": {"id": 22222}}, "data": f"send_confirm:{lid}"}}
+        )
+        await tg.handle_update(
+            {"callback_query": {"id": "cb3", "message": {"chat": {"id": 22222}}, "data": f"send_exec:{lid}"}}
+        )
+        assert sent_messages == []
+        assert emailed == []
+
+    db.close()

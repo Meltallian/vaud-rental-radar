@@ -175,6 +175,28 @@ class AppartPipeline:
                             self.db.record_notification(listing_id, "telegram")
                             summary.alerts_sent += 1
 
+                    for sub_chat_id, sub in self.telegram.get_active_extra_subscribers():
+                        sub_channel = f"telegram:{sub_chat_id}"
+                        if self.db.was_notified(listing_id, sub_channel):
+                            continue
+                        try:
+                            sent_sub = await self.telegram.send_listing_alert_to_chat(
+                                sub_chat_id,
+                                norm,
+                                decision,
+                                allow_direct_smtp=sub.allow_direct_smtp,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "Failed to notify subscriber %s: %s",
+                                sub.id,
+                                type(exc).__name__,
+                            )
+                            sent_sub = False
+                        if sent_sub:
+                            self.db.record_notification(listing_id, sub_channel)
+                            summary.alerts_sent += 1
+
             summary.sources.append(src_res)
 
         return summary

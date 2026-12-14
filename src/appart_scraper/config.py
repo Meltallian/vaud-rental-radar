@@ -7,7 +7,12 @@ import yaml
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from appart_scraper.domain.models import ApplicantProfile, LeaseType, SearchCriteria
+from appart_scraper.domain.models import (
+    ApplicantProfile,
+    LeaseType,
+    SearchCriteria,
+    SubscriberConfig,
+)
 
 
 class ScheduleConfig(BaseModel):
@@ -53,6 +58,7 @@ class AppConfig(BaseModel):
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     applicant: ApplicantProfile = Field(default_factory=ApplicantProfile)
+    subscribers: list[SubscriberConfig] = Field(default_factory=list)
 
 
 class EnvSettings(BaseSettings):
@@ -90,6 +96,7 @@ class EnvSettings(BaseSettings):
 
     db_path: Path = Path("data/appart_scraper.db")
     config_path: Path = Path("config.yaml")
+    subscribers_path: Path = Path("private/subscribers.yaml")
     log_level: str = "INFO"
 
     @property
@@ -146,7 +153,32 @@ class EnvSettings(BaseSettings):
             "imap_host": self.imap_host or "(unset)",
             "db_path": str(self.db_path),
             "config_path": str(self.config_path),
+            "subscribers_path": str(self.subscribers_path),
         }
+
+
+def load_subscribers(path: Path) -> list[SubscriberConfig]:
+    """Load private extra-subscriber definitions from YAML, returning [] if absent."""
+    if not path.exists():
+        return []
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid subscribers YAML root type in {path}")
+    items = raw.get("subscribers") or []
+    if not isinstance(items, list):
+        raise ValueError(f"Invalid 'subscribers' list in {path}")
+    seen_ids: set[str] = set()
+    subscribers: list[SubscriberConfig] = []
+    for item in items:
+        sub = SubscriberConfig.model_validate(item)
+        sub_id = sub.id.strip()
+        if not sub_id:
+            raise ValueError(f"Subscriber id must be non-empty in {path}")
+        if sub_id in seen_ids:
+            raise ValueError(f"Duplicate subscriber id {sub_id!r} in {path}")
+        seen_ids.add(sub_id)
+        subscribers.append(sub.model_copy(update={"id": sub_id}))
+    return subscribers
 
 
 def load_app_config(
@@ -172,4 +204,5 @@ def load_app_config(
             cfg.applicant.phone = settings.applicant_phone.strip()
         if settings.applicant_email and settings.applicant_email.strip():
             cfg.applicant.email = settings.applicant_email.strip()
+        cfg.subscribers = load_subscribers(settings.subscribers_path)
     return cfg

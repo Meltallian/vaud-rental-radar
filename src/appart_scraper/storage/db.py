@@ -118,6 +118,12 @@ class Database:
                 processed_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS subscriber_bindings (
+                subscriber_id TEXT PRIMARY KEY,
+                chat_id INTEGER NOT NULL UNIQUE,
+                bound_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_listings_matched_seen
                 ON listings(matched, first_seen_at DESC);
             """
@@ -444,3 +450,22 @@ class Database:
                 "INSERT OR IGNORE INTO processed_emails (message_id, processed_at) VALUES (?, ?)",
                 (message_id, _utc_now_iso()),
             )
+
+    def get_subscriber_bindings(self) -> dict[str, int]:
+        """Return mapping of subscriber_id -> bound Telegram chat_id."""
+        rows = self._conn.execute(
+            "SELECT subscriber_id, chat_id FROM subscriber_bindings"
+        ).fetchall()
+        return {str(r["subscriber_id"]): int(r["chat_id"]) for r in rows}
+
+    def bind_subscriber_chat(self, subscriber_id: str, chat_id: int) -> bool:
+        """Atomically bind a subscriber_id to a Telegram chat_id once."""
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO subscriber_bindings (subscriber_id, chat_id, bound_at)
+                VALUES (?, ?, ?)
+                """,
+                (subscriber_id, chat_id, _utc_now_iso()),
+            )
+            return cur.rowcount == 1

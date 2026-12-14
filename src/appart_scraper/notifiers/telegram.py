@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import hmac
 import html
 import logging
+from datetime import datetime
 from typing import Awaitable, Callable
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from appart_scraper.config import AppConfig, EnvSettings
-from appart_scraper.domain.models import FilterDecision, LeaseType, NormalizedListing
+from appart_scraper.domain.models import (
+    ApplicantProfile,
+    FilterDecision,
+    LeaseType,
+    NormalizedListing,
+    SubscriberConfig,
+)
 from appart_scraper.domain.parsing import sanitize_url
 from appart_scraper.notifiers.drafts import build_visit_request_draft
-from appart_scraper.notifiers.email_service import EmailService
+from appart_scraper.notifiers.email_service import EmailService, render_digest_content
 from appart_scraper.storage.db import Database
 
 logger = logging.getLogger(__name__)
@@ -135,10 +144,59 @@ class TelegramNotifier:
     def is_configured(self) -> bool:
         return bool(self.settings.telegram_token_value)
 
+    def _resolve_subscriber_chat_id(
+        self, sub: SubscriberConfig, bindings: dict[str, int]
+    ) -> int | None:
+        if sub.chat_id is not None:
+            return sub.chat_id
+        return bindings.get(sub.id)
+
+    def get_active_extra_subscribers(self) -> list[tuple[int, SubscriberConfig]]:
+        """Return (chat_id, SubscriberConfig) for all bound extra subscribers."""
+        if not self.app_config.subscribers:
+            return []
+        bindings = self.db.get_subscriber_bindings()
+        owner_chat_id = self.settings.authorized_chat_id
+        active: list[tuple[int, SubscriberConfig]] = []
+        seen_chats: set[int] = set()
+        for sub in self.app_config.subscribers:
+            chat_id = self._resolve_subscriber_chat_id(sub, bindings)
+            if chat_id is None or chat_id == owner_chat_id or chat_id in seen_chats:
+                continue
+            seen_chats.add(chat_id)
+            active.append((chat_id, sub))
+        return active
+
+    def find_subscriber_by_chat_id(self, chat_id: int) -> SubscriberConfig | None:
+        """Return matching active extra SubscriberConfig for `chat_id`, if any."""
+        for sub_chat_id, sub in self.get_active_extra_subscribers():
+            if sub_chat_id == chat_id:
+                return sub
+        return None
+
     def is_authorized_chat(self, chat_id: int) -> bool:
-        """Fail-closed authorization: only the configured owner chat_id is allowed."""
+        """Fail-closed authorization: owner chat_id or a bound extra subscriber."""
         authorized = self.settings.authorized_chat_id
-        return authorized is not None and chat_id == authorized
+        if authorized is not None and chat_id == authorized:
+            return True
+        return self.find_subscriber_by_chat_id(chat_id) is not None
+
+    def get_applicant_for_chat(self, chat_id: int) -> ApplicantProfile:
+        """Return ApplicantProfile associated with the given authorized chat."""
+        sub = self.find_subscriber_by_chat_id(chat_id)
+        if sub is not None:
+            return sub.applicant
+        return self.app_config.applicant
+
+    def can_direct_smtp(self, chat_id: int) -> bool:
+        """Whether 1-click SMTP sending is permitted for `chat_id`."""
+        authorized = self.settings.authorized_chat_id
+        if authorized is not None and chat_id == authorized:
+            return self.email_service.is_enabled
+        sub = self.find_subscriber_by_chat_id(chat_id)
+        if sub is not None:
+            return sub.allow_direct_smtp and self.email_service.is_enabled
+        return False
 
     async def _api_call(self, method: str, payload: dict) -> dict:
         token = self.settings.telegram_token_value
@@ -170,19 +228,22 @@ class TelegramNotifier:
             payload["reply_markup"] = reply_markup
         await self._api_call("sendMessage", payload)
 
-    async def send_listing_alert(
+    async def send_listing_alert_to_chat(
         self,
+        chat_id: int,
         listing: NormalizedListing,
         decision: FilterDecision | None = None,
+        *,
+        allow_direct_smtp: bool = True,
     ) -> bool:
-        """Push an instant listing card to the authorized Telegram chat."""
-        chat_id = self.settings.authorized_chat_id
-        if not self.is_configured or chat_id is None:
+        """Push an instant listing card to a specific Telegram chat."""
+        if not self.is_configured:
             return False
 
         caption = format_listing_caption(listing, decision)
         keyboard = build_listing_keyboard(
-            listing, smtp_enabled=self.email_service.is_enabled
+            listing,
+            smtp_enabled=(allow_direct_smtp and self.email_service.is_enabled),
         )
         safe_photo = sanitize_url(listing.image_url)
 
@@ -200,10 +261,26 @@ class TelegramNotifier:
                 )
                 return True
             except Exception as exc:
-                logger.warning("sendPhoto failed (%s), falling back to sendMessage", type(exc).__name__)
+                logger.warning(
+                    "sendPhoto failed (%s), falling back to sendMessage",
+                    type(exc).__name__,
+                )
 
         await self.send_text(chat_id, caption, reply_markup=keyboard)
         return True
+
+    async def send_listing_alert(
+        self,
+        listing: NormalizedListing,
+        decision: FilterDecision | None = None,
+    ) -> bool:
+        """Push an instant listing card to the owner Telegram chat."""
+        chat_id = self.settings.authorized_chat_id
+        if not self.is_configured or chat_id is None:
+            return False
+        return await self.send_listing_alert_to_chat(
+            chat_id, listing, decision, allow_direct_smtp=True
+        )
 
     async def send_system_alert(self, text: str) -> None:
         """Send an operational alert to the owner chat if configured."""
@@ -273,8 +350,46 @@ class TelegramNotifier:
         except Exception:
             pass
 
+    async def _try_claim_subscriber(self, chat_id: int, invite_arg: str) -> bool:
+        """Attempt to claim an unbound extra subscriber via one-time invite code."""
+        if not invite_arg or not self.app_config.subscribers:
+            return False
+        bindings = self.db.get_subscriber_bindings()
+        for sub in self.app_config.subscribers:
+            if self._resolve_subscriber_chat_id(sub, bindings) is not None:
+                continue
+            if not sub.invite_code:
+                continue
+            if hmac.compare_digest(sub.invite_code, invite_arg):
+                if not self.db.bind_subscriber_chat(sub.id, chat_id):
+                    return False
+                c = self.app_config.criteria
+                await self.send_text(
+                    chat_id,
+                    (
+                        f"👋 <b>Bienvenue {html.escape(sub.applicant.full_name)} !</b>\n\n"
+                        "Ton accès privé à <b>Frank Immo</b> est maintenant activé.\n\n"
+                        f"🎯 <b>Recherche suivie :</b> Renens &amp; Ouest lausannois (≤ {c.max_distance_km} km), "
+                        f"≤ CHF {c.max_price_cc} CC, ≥ {c.min_rooms:g} pcs, ≥ {c.min_surface_m2:g} m².\n\n"
+                        "Tu recevras ici les nouvelles annonces automatiquement avec le bouton "
+                        "<b>📝 Message de visite</b> pré-rempli à ton nom.\n\n"
+                        "Commandes disponibles :\n"
+                        "/criteria — Voir les critères\n"
+                        "/digest — Résumé des dernières 24h\n"
+                        "/status — État des sources"
+                    ),
+                )
+                await self.send_system_alert(
+                    f"✅ Nouvel abonné activé : <b>{html.escape(sub.applicant.full_name)}</b> "
+                    f"(<code>{html.escape(sub.id)}</code>)"
+                )
+                return True
+        return False
+
     async def _handle_message(self, chat_id: int, text: str) -> None:
-        cmd = text.split()[0].lower() if text else ""
+        parts = text.split(maxsplit=1)
+        cmd = parts[0].lower().split("@", 1)[0] if parts else ""
+        arg = parts[1].strip() if len(parts) > 1 else ""
         authorized = self.settings.authorized_chat_id
 
         # Bootstrap mode when TELEGRAM_CHAT_ID is not yet configured:
@@ -291,7 +406,9 @@ class TelegramNotifier:
                 )
             return
 
-        if chat_id != authorized:
+        if not self.is_authorized_chat(chat_id):
+            if cmd == "/start" and arg and await self._try_claim_subscriber(chat_id, arg):
+                return
             logger.warning("Rejected unauthorized Telegram chat_id=%s", chat_id)
             return
 
@@ -342,11 +459,19 @@ class TelegramNotifier:
             summary_msg = await self.on_manual_scan()
             await self.send_text(chat_id, summary_msg)
         elif cmd == "/digest":
-            if self.on_manual_digest is None:
-                await self.send_text(chat_id, "Digest indisponible.")
-                return
-            msg = await self.on_manual_digest()
-            await self.send_text(chat_id, msg)
+            if chat_id == authorized:
+                if self.on_manual_digest is None:
+                    await self.send_text(chat_id, "Digest indisponible.")
+                    return
+                msg = await self.on_manual_digest()
+                await self.send_text(chat_id, msg)
+            else:
+                listings = self.db.get_recent_matched_listings(since_hours=24, limit=50)
+                date_label = datetime.now(
+                    ZoneInfo(self.app_config.schedule.timezone)
+                ).strftime("%d.%m.%Y")
+                plain, _ = render_digest_content(listings, date_label)
+                await self.send_text(chat_id, html.escape(plain[:3800]))
 
     async def _handle_callback(self, chat_id: int, cb_id: str, data: str) -> None:
         if ":" not in data:
@@ -364,11 +489,11 @@ class TelegramNotifier:
             await self._answer_callback(cb_id, "Annonce introuvable.")
             return
 
+        applicant = self.get_applicant_for_chat(chat_id)
+
         if action == "draft":
             await self._answer_callback(cb_id, "Message prêt !")
-            subject, body = build_visit_request_draft(
-                listing, self.app_config.applicant
-            )
+            subject, body = build_visit_request_draft(listing, applicant)
             await self.send_text(
                 chat_id,
                 (
@@ -378,6 +503,9 @@ class TelegramNotifier:
                 ),
             )
         elif action == "send_confirm":
+            if not self.can_direct_smtp(chat_id):
+                await self._answer_callback(cb_id, "Envoi direct non activé pour ce compte.")
+                return
             if self.db.was_applied(listing_id):
                 await self._answer_callback(cb_id, "Demande déjà envoyée pour cette annonce.")
                 return
@@ -385,9 +513,7 @@ class TelegramNotifier:
                 await self._answer_callback(cb_id, "Envoi email indisponible.")
                 return
             await self._answer_callback(cb_id)
-            subject, body = build_visit_request_draft(
-                listing, self.app_config.applicant
-            )
+            subject, body = build_visit_request_draft(listing, applicant)
             await self.send_text(
                 chat_id,
                 (
@@ -412,21 +538,22 @@ class TelegramNotifier:
                 },
             )
         elif action == "send_exec":
+            if not self.can_direct_smtp(chat_id):
+                await self._answer_callback(cb_id, "Envoi direct non activé pour ce compte.")
+                return
             if self.db.was_applied(listing_id):
                 await self._answer_callback(cb_id, "Déjà envoyé.")
                 return
             if not listing.contact_email or not self.email_service.is_enabled:
                 await self._answer_callback(cb_id, "SMTP ou email contact manquant.")
                 return
-            subject, body = build_visit_request_draft(
-                listing, self.app_config.applicant
-            )
+            subject, body = build_visit_request_draft(listing, applicant)
             try:
                 await self.email_service.send_visit_inquiry(
                     to_email=listing.contact_email,
                     subject=subject,
                     body=body,
-                    reply_to=self.app_config.applicant.email or None,
+                    reply_to=applicant.email or None,
                 )
                 self.db.record_application(
                     listing_id=listing_id,

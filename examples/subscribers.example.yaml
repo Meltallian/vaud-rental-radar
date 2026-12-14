@@ -1,0 +1,15 @@
+# Copy to private/subscribers.yaml (gitignored) and set chmod 600.
+# Each subscriber gets private Telegram alerts and personalized French visit drafts.
+# Leave chat_id: null if using a one-time invite_code (?start=<code>).
+subscribers:
+  - id: friend_example
+    chat_id: null
+    invite_code: "replace-with-random-token"
+    allow_direct_smtp: false
+    send_digest_email: false
+    applicant:
+      full_name: "Jane Doe"
+      phone: "+41 79 000 00 00"
+      email: "jane.doe@example.ch"
+      move_in_note: "dès que possible / selon disponibilité"
+      dossier_note: "Dossier complet et solvable prêt (fiches de salaire, attestation de l'Office des poursuites vierge, pièce d'identité)."

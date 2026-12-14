@@ -155,3 +155,14 @@ class ApplicantProfile(BaseModel):
         "Dossier complet et solvable prêt (fiches de salaire, "
         "attestation de l'Office des poursuites vierge, pièce d'identité)."
     )
+
+
+class SubscriberConfig(BaseModel):
+    """Private configuration for an extra Telegram subscriber."""
+
+    id: str
+    chat_id: int | None = None
+    invite_code: str = ""
+    allow_direct_smtp: bool = False
+    send_digest_email: bool = False
+    applicant: ApplicantProfile = Field(default_factory=ApplicantProfile)
