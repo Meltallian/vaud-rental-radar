@@ -6,11 +6,14 @@ import respx
 
 from appart_scraper.config import EnvSettings
 from appart_scraper.domain.models import SearchCriteria
+from appart_scraper.sources.bernard_nicod import BernardNicodAdapter
+from appart_scraper.sources.burnier import BurnierAdapter
 from appart_scraper.sources.cogestim import CogestimAdapter
 from appart_scraper.sources.email_alerts import EmailAlertsAdapter, parse_alert_email
 from appart_scraper.sources.flatfox import FlatfoxAdapter
 from appart_scraper.sources.immobilier_ch import ImmobilierChAdapter
 from appart_scraper.sources.regie_braun import RegieBraunAdapter
+from appart_scraper.sources.regie_rhone import RegieRhoneAdapter
 from appart_scraper.storage.db import Database
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -294,3 +297,124 @@ def test_parse_tier2_multi_listing_sendgrid_homegate_email():
     assert [it.postcode for it in items] == ["1003", "1007"]
     assert [it.rooms for it in items] == [4.0, 3.5]
     assert [it.surface_m2 for it in items] == [86.0, 138.0]
+
+
+@pytest.mark.asyncio
+async def test_new_vaud_regies_mocked():
+    bn_page0 = {
+        "html": """
+        <div class="view-content">
+          <div class="views-row">
+            <img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E" data-src="/sites/default/files/ap1.jpg" />
+            <a href="/fr/annonces/appartement-25-pieces-renens-9384">
+              Adresse Renens Vd 2.5 pièces Bel appartement à Renens CHF 1'400.-
+            </a>
+          </div>
+          <div class="views-row">
+            <a href="/fr/annonces/villa-nyon-9999">
+              Adresse Nyon 5 pièces Villa à Nyon CHF 3'900.-
+            </a>
+          </div>
+        </div>
+        """
+    }
+    bn_detail = """
+    <html><head><meta property="og:image" content="/sites/default/files/og1.jpg"/></head><body>
+      <h1>Appartement 2.5 pièces à Renens</h1>
+      <div>Surface habitable 58 m 2 Nombre de pièces 2.5 Disponibilité De suite</div>
+      <div>Emplacement 1020 Renens</div>
+      <div>Loyer mensuel net CHF 1'400.- + CHF 150.- forfait de charges</div>
+      <a href="mailto:?subject=Share">Partager</a>
+      <a href="mailto:agent.test%40bernard-nicod.ch">Contacter</a>
+      <h2>Biens à proximité</h2>
+      <div>1095 Lutry CHF 2'900.- 120 m 2</div>
+    </body></html>
+    """
+
+    rr_page1 = """
+    <html><body>
+      <div class="card">
+        <a href="/22076-101003-renens-appartement-3-5-pieces">
+          Appartement 3.5 pièces RENENS 3.5 pièce(s) • CHF 1'420.-
+        </a>
+      </div>
+    </body></html>
+    """
+    rr_detail = """
+    <html><body>
+      <h1>Appartement 3.5 pièces</h1>
+      <div>Loyer net : CHF 1'420.- Charges : CHF 130.- Pièce(s) : 3.5 Surface habitable : 64 m² Disponibilité : 01/02/2027 1020 Renens</div>
+      <a href="mailto:regie.agent@grrsa.ch">Email</a>
+      <section>Découvrir ce bien CHF 3'500.- 1202 Genève</section>
+    </body></html>
+    """
+
+    burnier_list = """
+    <html><body>
+      <article class="property">
+        <h3>Appartement 3 pièces lumineux</h3>
+        <div>Prilly 3 pièces Disponible 01.03.2027 1'390 CHF</div>
+        <a href="https://burnier.ch/location/prilly-test-3p">Voir →</a>
+      </article>
+    </body></html>
+    """
+    burnier_detail = """
+    <html><body>
+      <h1>Appartement 3 pièces lumineux</h1>
+      <div>1008 Prilly · Loyer : CHF 1'390.- Charges : CHF 140.- Surface : 61 m2</div>
+      <a href="mailto:info@burnier.ch">Contact</a>
+    </body></html>
+    """
+
+    with respx.mock() as mock:
+        mock.get(url__startswith="https://www.bernard-nicod.ch/fr/api/search-list/residentiel/location").mock(
+            side_effect=[
+                httpx.Response(200, json=bn_page0),
+                httpx.Response(200, json={"html": ""}),
+            ]
+        )
+        mock.get("https://www.bernard-nicod.ch/fr/annonces/appartement-25-pieces-renens-9384").mock(
+            return_value=httpx.Response(200, text=bn_detail)
+        )
+
+        mock.get(url__startswith="https://www.regierhone.ch/p3157-alouer.html").mock(
+            side_effect=[
+                httpx.Response(200, text=rr_page1),
+                httpx.Response(200, text="<html><body></body></html>"),
+            ]
+        )
+        mock.get("https://www.regierhone.ch/22076-101003-renens-appartement-3-5-pieces").mock(
+            return_value=httpx.Response(200, text=rr_detail)
+        )
+
+        mock.get("https://burnier.ch/locations").mock(
+            return_value=httpx.Response(200, text=burnier_list)
+        )
+        mock.get("https://burnier.ch/location/prilly-test-3p").mock(
+            return_value=httpx.Response(200, text=burnier_detail)
+        )
+
+        async with httpx.AsyncClient() as client:
+            bn_items = await BernardNicodAdapter().fetch(client, SearchCriteria())
+            rr_items = await RegieRhoneAdapter().fetch(client, SearchCriteria())
+            bu_items = await BurnierAdapter().fetch(client, SearchCriteria())
+
+    assert len(bn_items) == 2
+    renens_bn = next(x for x in bn_items if x.source_id == "9384")
+    assert renens_bn.rent_total_cc == 1550
+    assert renens_bn.surface_m2 == 58.0
+    assert renens_bn.postcode == "1020"
+    assert renens_bn.contact_email == "agent.test@bernard-nicod.ch"
+    assert renens_bn.image_url == "https://www.bernard-nicod.ch/sites/default/files/ap1.jpg"
+
+    assert len(rr_items) == 1
+    assert rr_items[0].rent_total_cc == 1550
+    assert rr_items[0].surface_m2 == 64.0
+    assert rr_items[0].postcode == "1020"
+    assert rr_items[0].contact_email == "regie.agent@grrsa.ch"
+
+    assert len(bu_items) == 1
+    assert bu_items[0].rent_total_cc == 1530
+    assert bu_items[0].surface_m2 == 61.0
+    assert bu_items[0].postcode == "1008"
+    assert bu_items[0].contact_email == "info@burnier.ch"

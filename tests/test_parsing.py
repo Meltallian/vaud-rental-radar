@@ -48,6 +48,19 @@ def test_parse_rent_text_cogestim_detail_format():
     assert unknown is False
 
 
+def test_parse_rent_text_regie_variants():
+    n1, c1, t1, u1 = parse_rent_text(
+        "Loyer mensuel net CHF 1'400.- + CHF 150.- forfait de charges"
+    )
+    assert (n1, c1, t1, u1) == (1400, 150, 1550, False)
+
+    n2, c2, t2, u2 = parse_rent_text("Loyer : CHF 1'400.- Charges : CHF 150.-")
+    assert (n2, c2, t2, u2) == (1400, 150, 1550, False)
+
+    n3, c3, t3, u3 = parse_rent_text("Disponible 01.03.2027 1'390 CHF")
+    assert (n3, c3, t3, u3) == (1390, None, None, True)
+
+
 def test_parse_rent_text_charges_incl():
     net, chg, total, unknown = parse_rent_text("CHF 1'550.– / mois (charges incl.)")
     assert net is None

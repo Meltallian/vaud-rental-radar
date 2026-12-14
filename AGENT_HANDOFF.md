@@ -2,7 +2,7 @@
 
 > **Last updated:** 2026-12-14  
 > **Status:** Production live on Infomaniak VM (`systemd` service `appart-scraper.service` active)  
-> **Suite:** `45 passed` (`pytest -v` verified locally and on VM)
+> **Suite:** `47 passed` (`pytest -v` verified locally and on VM)
 
 ## 1. Objective & Architecture
 
@@ -29,7 +29,7 @@
 - `src/appart_scraper/storage/db.py`: SQLite WAL database (`listings`, `listing_sources`, `notifications`, `applications`, `source_health`, `processed_emails`, `subscriber_bindings`), 100% parameterized queries. Cross-source merges attach to `listing_sources` and avoid re-alerting; per-subscriber Telegram delivery tracks `telegram:<chat_id>` channels independently.
 - `src/appart_scraper/sources/`:
   - `base.py`: `SourceAdapter` ABC, hardened `httpx.AsyncClient` (`verify=True`, 5 MB response cap), `extract_contact_email`.
-  - `flatfox.py`, `immobilier_ch.py`, `cogestim.py`, `regie_braun.py`, `email_alerts.py`, `registry.py`.
+  - `flatfox.py`, `immobilier_ch.py`, `cogestim.py`, `bernard_nicod.py`, `regie_rhone.py`, `burnier.py`, `regie_braun.py`, `email_alerts.py`, `registry.py`.
 - `src/appart_scraper/notifiers/`:
   - `drafts.py`: French visit-request generator (`standard` vs `reprise_de_bail`).
   - `telegram.py`: Fail-closed Telegram bot (`@FrankTheScrapperOfTheRiviera_bot`), HTML-escaped photo/text alerts, `/start` (plus one-time `?start=<invite_code>` onboarding for extra subscribers using constant-time `hmac.compare_digest` stored in `subscriber_bindings`), `/scan`, `/status`, `/criteria`, `/digest`, and callbacks (`draft:<id>`, `send_confirm:<id>`, `send_exec:<id>`, `send_cancel:<id>`) using per-chat `ApplicantProfile` and per-subscriber `allow_direct_smtp` gating.
@@ -47,6 +47,9 @@
 | `flatfox` | 1 | **Active** | Public JSON `/api/v1/pin/` + `/api/v1/public-listing/?expand=cover_image` |
 | `immobilier_ch` | 1 | **Active** | Vaud commune pages + candidate detail enrichment |
 | `cogestim` | 1 | **Active** | Embedded `#cogListingMapData` JSON + candidate detail page |
+| `bernard_nicod` | 1 | **Active** | `/fr/api/search-list/residentiel/location` paginated JSON HTML + detail page |
+| `regie_rhone` | 1 | **Active** | `regierhone.ch/p3157-alouer.html?p={page}` + detail page enrichment |
+| `burnier` | 1 | **Active** | `burnier.ch/locations` + detail page enrichment |
 | `regie_braun` | 1 | **Disabled in default `config.yaml`** | Cloudflare JS challenge (`403`) on datacenter/VM IPs; works from residential IPs |
 | `email_alerts` | 2 | **Active (IMAP TLS)** | Ingests Homegate / ImmoScout24 / Comparis alert emails; skips cleanly if IMAP unset |
 | *(Tier 3)* | 3 | **Not implemented** | Reserved for future off-market/social connectors implementing `SourceAdapter` |
@@ -66,6 +69,7 @@
 7. **Telegram `httpx` token logging:** `main.py` sets `httpx` and `httpcore` log levels to `WARNING` so bot API URLs containing `TELEGRAM_BOT_TOKEN` are never logged.
 8. **Tier 2 SendGrid click-tracking links:** ImmoScout24/Homegate notification emails wrap listing URLs in `*.ct.sendgrid.net/uni/ls/click?...` redirects rather than direct `immoscout24.ch` links. `email_alerts.py` filters out transactional/activation emails, walks up card containers for SendGrid links on known portals, extracts SMG listing IDs from `cdn.immoscout24.ch` image URLs to reconstruct canonical URLs (`https://www.immoscout24.ch/d/{id}`), and deduplicates repeated links per card.
 9. **SendGrid hostname ID collision & English `CHF 1,400` comma:** `_extract_source_id` must only extract numeric IDs from paths on real portal hosts (never `u8489473` / `u38864477` in SendGrid subdomains), falling back to a URL SHA-256 hash so multi-listing alerts don't collide. `parse_chf_amount` strips English 3-digit thousands commas (`1,400`) before decimal handling.
+10. **Régie detail-page sibling cards, `%40` mailtos, and date-before-CHF traps:** Bernard Nicod / Régie du Rhône / Burnier append `"Biens à proximité"` / `"Découvrir ce bien"` / `"Biens similaires"` blocks at the bottom of detail pages — all 3 adapters truncate page text before those markers so neighboring listing prices/postcodes never leak in. Bernard Nicod URL-encodes broker `mailto:` addresses (`%40`), decoded via `unquote()`. And `parse_rent_text` requires grouped thousands or unmerged digits before `CHF`/`/mois` so dates like `01.03.2027 1'390 CHF` never concatenate into `20271390`.
 
 ---
 
@@ -116,10 +120,11 @@ ssh -o BatchMode=yes <VM_USER>@<VM_HOST> '~/.local/bin/agy remote-control status
 - **2026-12-07 (evening):** Fixed English `CHF 1,400` comma thousands parsing (`parsing.py`), SendGrid `u<digits>` hostname `source_id` collision & sibling-cell image lookup (`email_alerts.py`), and aligned `1003, 1004, 1007, 1018` Lausanne postcodes in `config.yaml`/`models.py` for GPS-less Tier 2 emails (`41 passed`).
 - **2026-12-12:** Disabled daily recap email (`schedule.daily_digest_enabled: false` in `config.yaml`, `ScheduleConfig`, and `digest_loop()` in `main.py`). Instant Telegram notifications and manual `/digest` / `send-digest` remain intact (`42 passed`). Synced to `https://github.com/Meltallian/vaud-rental-radar`.
 - **2026-12-14:** Added fail-closed multi-subscriber support (`SubscriberConfig`, gitignored `private/subscribers.yaml` + `examples/subscribers.example.yaml`, SQLite `subscriber_bindings`, one-time `/start <invite_code>` onboarding via `hmac.compare_digest`, per-subscriber `ApplicantProfile` drafts, and `allow_direct_smtp` / `send_digest_email` controls). Verified `45 passed` offline.
+- **2026-12-14 (afternoon):** Added 3 Vaud régie Tier 1 adapters (`bernard_nicod`, `regie_rhone`, `burnier`) enabled in `config.yaml` + hardened `parse_rent_text` for `Loyer : ... Charges : ...`, `Loyer mensuel net ... + ... forfait de charges`, and date-before-CHF sequences. Verified `47 passed` offline.
 
 ## 8. Next Steps / Backlog
 
 - [ ] User to point free saved-search email alerts on Homegate, ImmoScout24, and Comparis to the dedicated Tier 2 inbox, then verify real-world Tier 2 email parsing on live samples.
 - [ ] Renew Infomaniak VM before **2026-12-19** (or migrate to a permanent VPS using `deploy/appart-scraper.service` + `.env`).
-- [ ] Add additional friendly Vaud/Ouest-Lausannois régies (e.g., Bernard Nicod / Naef / Pilet & Renaud / Livit) as new `SourceAdapter` modules if needed.
+- [x] Add additional friendly Vaud/Ouest-Lausannois régies (`bernard_nicod`, `regie_rhone`, `burnier` added 2026-12-14; Naef/Livit/Pilet & Renaud remain optional future additions).
 - [ ] Future Phase 2 (SaaS): multi-user `search_profiles`, auth/OAuth + KMS secrets (`TODO(security)` in `config.py`), web dashboard.

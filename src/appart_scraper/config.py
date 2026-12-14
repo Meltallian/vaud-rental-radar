@@ -33,6 +33,9 @@ class SourcesConfig(BaseModel):
             "flatfox",
             "immobilier_ch",
             "cogestim",
+            "bernard_nicod",
+            "regie_rhone",
+            "burnier",
             "regie_braun",
             "email_alerts",
         ]

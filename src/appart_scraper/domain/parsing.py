@@ -56,22 +56,34 @@ def parse_rent_text(text: str | None) -> tuple[int | None, int | None, int | Non
 
     # Pattern 1: Explicit Cogestim / régie breakdown:
     # "Loyer net CHF 1'430 / mois Charges CHF 160.– / mois Loyer brut CHF 1'590 / mois"
+    # "Loyer mensuel net CHF 1'400.- + CHF 150.- forfait de charges"
+    # "Loyer : CHF 1'400.- Charges : CHF 150.-"
     net_m = re.search(
-        r"(?:loyer\s*net|net\s*rent|hors\s*charges)\s*[:\-]?\s*(?:chf|fr\.?)?\s*([\d'\s]+)",
+        r"(?:loyer(?:\s+mensuel)?\s*net|net\s*rent|hors\s*charges)\s*[:\-]?\s*(?:chf|fr\.?)?\s*([\d',\s]+)",
         lower,
     )
     chg_m = re.search(
-        r"(?:\+|charges(?:\s+mensuelles)?(?:\s*[:\-])?)\s*(?:chf|fr\.?)?\s*([\d'\s]+)(?:[.,][\-–—]+)?",
+        r"(?:\+|charges(?:\s+mensuelles)?(?:\s*[:\-])?)\s*(?:chf|fr\.?)?\s*([\d',\s]+)(?:[.,][\-–—]+)?",
         lower,
     )
     brut_m = re.search(
-        r"(?:loyer\s*brut|total\s*cc|loyer\s*total|gross\s*rent)\s*[:\-]?\s*(?:chf|fr\.?)?\s*([\d'\s]+)",
+        r"(?:loyer\s*brut|total\s*cc|loyer\s*total|gross\s*rent)\s*[:\-]?\s*(?:chf|fr\.?)?\s*([\d',\s]+)",
         lower,
     )
 
     rent_net = parse_chf_amount(net_m.group(1)) if net_m else None
     rent_charges = parse_chf_amount(chg_m.group(1)) if chg_m else None
     rent_brut = parse_chf_amount(brut_m.group(1)) if brut_m else None
+
+    if rent_net is None and rent_charges is not None and rent_brut is None:
+        bare_loyer_m = re.search(
+            r"\bloyer(?:\s+mensuel)?\s*(?:[:\-]\s*(?:chf|fr\.?)?|(?:chf|fr\.?))\s*([\d',\s]+)",
+            lower,
+        )
+        if bare_loyer_m:
+            candidate_net = parse_chf_amount(bare_loyer_m.group(1))
+            if candidate_net is not None and candidate_net >= 250:
+                rent_net = candidate_net
 
     # Pattern 2: "CHF 1'400.-/mois (+120.- charges)" or "1400.- + 150.- charges"
     plus_chg_m = re.search(
@@ -111,10 +123,10 @@ def parse_rent_text(text: str | None) -> tuple[int | None, int | None, int | Non
     if rent_net is not None and not has_cc_marker:
         return rent_net, rent_charges, None, True
 
-    # Prefer currency- or "/mois"-anchored amount so street numbers / room counts are not matched
+    # Prefer currency- or "/mois"-anchored amount so street numbers / dates / room counts are not matched
     anchored_m = re.search(
-        r"(?:chf|fr\.?)\s*([\d',\s]{3,10}(?:[.,][\-–—]+)?)|"
-        r"([\d',\s]{3,10}(?:[.,][\-–—]+)?)\s*(?:chf|fr\.?|/\s*mois)",
+        r"(?:chf|fr\.?)\s*(\d{1,3}(?:['\s,]\d{3})+|\d{3,5})(?:[.,][\-–—]+)?|"
+        r"(?<!\d)(\d{1,3}(?:['\s,]\d{3})+|\d{3,5})(?:[.,][\-–—]+)?\s*(?:chf|fr\.?|/\s*mois)",
         lower,
     )
     if anchored_m:
